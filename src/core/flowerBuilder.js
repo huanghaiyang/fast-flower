@@ -1,0 +1,594 @@
+/**
+ * 花朵组装器
+ * ------------------------------------------------------------
+ * 输入: 一份参数 + 一组材质 + 细分段数
+ * 输出: 一个 THREE.Group (花瓣/萼片/花心/花茎/叶片/花苞) + 统计信息
+ *
+ * 分层逻辑 (玫瑰/牡丹这类重瓣花的"螺旋"来源):
+ *   第 L 层 (0 = 最内) 的 t = L/(layers-1)
+ *   - 张角 pitch 从内层小 → 外层大, 再乘开放度系数
+ *   - 半径/高度沿花托从中心 → 边缘
+ *   - 每层方位角错开黄金角 137.5°, 保证任意角度都不出现"对缝"
+ *   - 每片花瓣再叠加尺度/张角/滚转/褶皱相位的随机量
+ *
+ * 性能: 每片花瓣单独生成 (逐瓣曲面不同) → 一次性 merge 成单个 BufferGeometry,
+ * 最终每类部件只有 1 次 draw call。高画质下 ~100 片花瓣 ≈ 15 万顶点, 构建 ~30ms。
+ */
+import * as THREE from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { Rng } from './rng.js'
+import { buildPetalGeometry, buildLeafGeometry } from './petal.js'
+import { buildTaperedTube, paintGeometry, geometryStats } from './geometryUtils.js'
+
+const TAU = Math.PI * 2
+const GOLDEN = 2.399963229728653
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v))
+const lerp = (a, b, t) => a + (b - a) * t
+const smoothstep = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1)
+  return t * t * (3 - 2 * t)
+}
+
+function paletteFromMaterial(m) {
+  return {
+    baseColor: m.baseColor,
+    tipColor: m.tipColor,
+    throatColor: m.throatColor,
+    leafColor: m.leafColor,
+    leafTipColor: m.leafTipColor,
+    stemColor: m.stemColor,
+    centerColor: m.centerColor,
+  }
+}
+
+/**
+ * 组装一朵花头 (不含花茎/叶片), 局部原点在花托底部中心, 花朵朝 +Y。
+ * @param {object} flower flower 参数
+ * @param {object} petal  petal 参数
+ * @param {object} center center 参数
+ * @param {object} pal    调色板
+ * @param {object} seg    {uSeg, vSeg}
+ * @param {Rng} rng
+ * @param {object} mats   材质集合
+ * @param {object} [opts] {withCenter, petalsOnly, scale}
+ */
+function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
+  const head = new THREE.Group()
+  head.name = 'FlowerHead'
+  const S = opts.scale ?? flower.size ?? 1
+  head.scale.setScalar(S)
+
+  const layers = Math.max(1, Math.round(flower.layers))
+  const basePer = Math.max(1, Math.round(flower.petalsPerLayer))
+  const open = clamp(flower.open, 0, 1)
+  const openFactor = 0.16 + 0.84 * open
+  const petalGeos = []
+  let petalCount = 0
+
+  // 花心内卷: 一圈窄而向内合拢的小瓣, 把轴心封住, 形成玫瑰那种紧卷的花心
+  const coreCount = Math.max(0, Math.round(flower.coreBud || 0))
+  if (coreCount > 0) {
+    const r0 = (flower.headRadius ?? 0.1) * 0.14
+    const y0 = (flower.headHeight ?? 0.2) * 0.98
+    const baseScale = (flower.scaleInner ?? 0.6) * 0.9
+    const corePitch = THREE.MathUtils.degToRad(lerp(flower.pitchInner, -22, 0.75)) * openFactor
+    for (let i = 0; i < coreCount; i++) {
+      const yaw = (i / coreCount) * TAU + GOLDEN * 4
+      const s = baseScale * (0.9 + 0.1 * (i % 2))
+      const vary = {
+        lengthScale: 1 + rng.jitter(0.06),
+        widthScale: 0.62 + rng.jitter(0.08),
+        rufflePhase: rng.float(0, TAU) * 0.4,
+        ruffleScale: 1,
+        asymScale: 1 + rng.jitter(0.35),
+        tint: 0.94,
+        tipShift: rng.jitter(0.05),
+      }
+      const geo = buildPetalGeometry(petal, seg, vary, pal, { rand: rng.next(), layerT: -0.1, petalT: i / coreCount })
+      const m = new THREE.Matrix4().makeTranslation(Math.sin(yaw) * r0, y0, Math.cos(yaw) * r0)
+      m.multiply(new THREE.Matrix4().makeRotationY(yaw))
+      m.multiply(new THREE.Matrix4().makeRotationX(corePitch - Math.PI / 2))
+      m.multiply(new THREE.Matrix4().makeRotationZ(rng.jitter(0.25)))
+      m.scale(new THREE.Vector3(s, s, s))
+      geo.applyMatrix4(m)
+      petalGeos.push(geo)
+      petalCount++
+    }
+  }
+
+  // 先把每层的花瓣数量算出来 —— 后面要用它反推"每个花瓣能分到多少圆周"
+  const plan = []
+  for (let L = 0; L < layers; L++) {
+    const t = layers > 1 ? L / (layers - 1) : 0
+    let count = Math.max(3, Math.round(basePer * (1 + (flower.layerGrowth || 0) * t)))
+    if (flower.symmetry > 0) count = Math.round(flower.symmetry)
+    plan.push({ L, t, count })
+  }
+
+  for (const { L, t, count } of plan) {
+    const yawBase = L * (flower.goldenAngle ? GOLDEN : Math.PI / Math.max(3, count))
+    const pitchTarget = lerp(flower.pitchInner, flower.pitchOuter, t)
+    const pitch = THREE.MathUtils.degToRad(pitchTarget) * openFactor
+
+    for (let i = 0; i < count; i++) {
+      const yaw = yawBase + (i / count) * TAU + rng.jitter(flower.yawJitter ?? 0.05)
+      const layerScale = lerp(flower.scaleInner ?? 0.6, flower.scaleOuter ?? 1, t)
+      const s = layerScale * (1 + rng.jitter(flower.sizeVar ?? 0.05)) * (0.86 + 0.14 * open)
+      const roll = rng.jitter(flower.rollJitter ?? 0.1)
+      const pitchJ = THREE.MathUtils.degToRad(rng.jitter(flower.pitchJitter ?? 4))
+      // 同层内每片略往外推一点: 像瓦片一样层层叠压, 而不是插进邻居的身体里
+      const shingle = 1 + 0.16 * (i / Math.max(1, count))
+      const r = (flower.headRadius ?? 0.1) * (0.42 + 0.72 * t) * shingle * (1 + (i % 2) * 0.03)
+      const y = (flower.headHeight ?? 0.2) * (1 - 0.92 * t) - 0.008 + (i % 2) * 0.006 + (i / Math.max(1, count)) * 0.014
+      // ★ 宽度上限: 这一圈圆周被 count 片花瓣平分, 每片最多只能占 1.12 份弧长,
+      //   再宽就一定和左右邻居相交 —— 两个曲面相交会切出一条笔直的硬边, 一眼就"假"。
+      //   内层半径小, 弧长上限自然把花瓣收窄, 这正是花心为什么比外瓣窄。
+      const arc = (TAU * r) / Math.max(3, count)
+      const capWidth = (arc * 2.3) / Math.max(1e-4, petal.width)
+
+      const vary = {
+        lengthScale: 1 + rng.jitter(0.045),
+        // 内层收窄 + 圆周上限: 窄半径处瓣要更窄, 否则必然互相穿插, 露出刀片状的相交残片
+        widthScale: Math.min(
+          lerp(0.6, 1.02, smoothstep(0, 0.8, t)) * (1 + rng.jitter(0.04)),
+          capWidth,
+        ),
+        rufflePhase: rng.float(0, TAU) * (petal.ruffleVar ?? 0.5),
+        ruffleScale: 1 + rng.jitter(0.35 * (petal.ruffleVar ?? 0.5)),
+        asymScale: 1 + rng.jitter(0.5),
+        tint: 1 + rng.jitter(0.07),
+        tipShift: rng.jitter(0.06),
+        // 内层压暗: 有了真实自阴影后只做轻微补足, 过重会把花心压成黑块
+        shade: lerp(0.82, 1.03, smoothstep(0, 0.9, t)) * (1 + rng.jitter(0.03)),
+      }
+      const geo = buildPetalGeometry(petal, seg, vary, pal, {
+        rand: rng.next(),
+        layerT: t,
+        petalT: i / count,
+      })
+      const m = new THREE.Matrix4()
+        .makeTranslation(Math.sin(yaw) * r, y, Math.cos(yaw) * r)
+      m.multiply(new THREE.Matrix4().makeRotationY(yaw))
+      m.multiply(new THREE.Matrix4().makeRotationX(pitch + pitchJ - Math.PI / 2))
+      m.multiply(new THREE.Matrix4().makeRotationZ(roll))
+      m.scale(new THREE.Vector3(s, s, s))
+      geo.applyMatrix4(m)
+      petalGeos.push(geo)
+      petalCount++
+    }
+  }
+
+  const petalGeo = mergeGeometries(petalGeos, false)
+  petalGeos.forEach((g) => g.dispose())
+  const petals = new THREE.Mesh(petalGeo, mats.petal)
+  petals.name = 'Petals'
+  petals.castShadow = true
+  petals.receiveShadow = false
+  head.add(petals)
+
+  // 萼片: 花托下方一圈绿色小瓣, 向外下方翻
+  const sepalCount = Math.round(opts.withCenter === false ? 3 : (opts.sepals ?? 0))
+  if (sepalCount > 0) {
+    const sepals = []
+    const len = Math.max(0.06, (opts.sepalSize ?? 0.5) * 0.6)
+    for (let i = 0; i < sepalCount; i++) {
+      const yaw = (i / sepalCount) * TAU + 0.3
+      const geo = buildLeafGeometry(len, {
+        seg: { uSeg: 10, vSeg: 14 },
+        aspect: 0.34,
+        baseColor: pal.leafColor,
+        tipColor: pal.leafTipColor,
+        arch: 0.12,
+        cup: 0.2,
+      })
+      const pitch = THREE.MathUtils.degToRad(102 + rng.jitter(10))
+      const m = new THREE.Matrix4().makeTranslation(
+        Math.sin(yaw) * (flower.headRadius ?? 0.1) * 0.85,
+        (flower.headHeight ?? 0.2) * 0.02,
+        Math.cos(yaw) * (flower.headRadius ?? 0.1) * 0.85,
+      )
+      m.multiply(new THREE.Matrix4().makeRotationY(yaw))
+      m.multiply(new THREE.Matrix4().makeRotationX(pitch - Math.PI / 2))
+      geo.applyMatrix4(m)
+      sepals.push(geo)
+    }
+    const sepalGeo = mergeGeometries(sepals, false)
+    sepals.forEach((g) => g.dispose())
+    const sepalMesh = new THREE.Mesh(sepalGeo, mats.sepal)
+    sepalMesh.name = 'Sepals'
+    sepalMesh.castShadow = true
+    head.add(sepalMesh)
+  }
+
+  if (opts.withCenter !== false && center.type !== 'none') {
+    head.add(buildCenter(center, flower, pal, rng, mats))
+  }
+
+  head.userData.petalCount = petalCount
+  return head
+}
+
+/**
+ * 花心: 雄蕊群 / 花盘 / 雌蕊
+ * 雄蕊与花盘都是"大量小部件", 全部 merge, 只留 2-3 个 draw call。
+ */
+function buildCenter(center, flower, pal, rng, mats) {
+  const g = new THREE.Group()
+  g.name = 'Center'
+  const R = Math.max(0.01, center.radius ?? 0.1)
+  const topY = (flower.headHeight ?? 0.2) * 0.82 + 0.02
+  const color = pal.centerColor
+
+  if (center.type === 'stamens') {
+    const count = Math.max(1, Math.round(center.count))
+    const filaments = []
+    const anthers = []
+    for (let i = 0; i < count; i++) {
+      const a = i * GOLDEN + rng.jitter(0.25)
+      const rr = R * (0.08 + 0.92 * Math.sqrt(rng.next()))
+      const bx = Math.cos(a) * rr
+      const bz = Math.sin(a) * rr
+      const theta = (center.spread ?? 0.7) * (0.18 + 0.82 * rng.next())
+      const outA = a + rng.jitter(0.35)
+      const dir = new THREE.Vector3(
+        Math.sin(theta) * Math.cos(outA),
+        Math.cos(theta),
+        Math.sin(theta) * Math.sin(outA),
+      ).normalize()
+      const len = (center.length ?? 0.2) * (0.78 + 0.44 * rng.next())
+      const p0 = new THREE.Vector3(bx, topY, bz)
+      const p1 = p0.clone().addScaledVector(dir, len * 0.42).add(new THREE.Vector3(0, len * 0.08, 0))
+      const p2 = p0.clone().addScaledVector(dir, len * 0.78).add(new THREE.Vector3(0, len * 0.1, 0))
+      const p3 = p0.clone().addScaledVector(dir, len)
+      const tip = p3.clone()
+      // 花丝: 极细的变径管 (基部粗、顶端细)
+      const fil = buildTaperedTube([p0, p1, p2, p3], (t) => (0.0055 + 0.0025 * (1 - t)) * (R / 0.1), 7, 5)
+      filaments.push(fil)
+
+      // 花药: 沿花丝末端的椭球
+      const anther = new THREE.SphereGeometry(1, 8, 6)
+      const tangent = p3.clone().sub(p2).normalize()
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), tangent)
+      const an = Math.max(0.008, (center.anther ?? 0.03) * (R / 0.1))
+      const m = new THREE.Matrix4().compose(
+        tip,
+        q,
+        new THREE.Vector3(an, an * 2.6, an),
+      )
+      anther.applyMatrix4(m)
+      anthers.push(anther)
+    }
+    if (filaments.length) {
+      const fg = mergeGeometries(filaments, false)
+      filaments.forEach((x) => x.dispose())
+      const fm = new THREE.Mesh(fg, mats.filament)
+      fm.name = 'Filaments'
+      fm.castShadow = true
+      g.add(fm)
+    }
+    if (anthers.length) {
+      const ag = mergeGeometries(anthers, false)
+      anthers.forEach((x) => x.dispose())
+      const am = new THREE.Mesh(ag, mats.anther)
+      am.name = 'Anthers'
+      am.castShadow = true
+      g.add(am)
+    }
+    return g
+  }
+
+  if (center.type === 'disc') {
+    const h = Math.max(0.02, center.length ?? 0.08)
+    // 花盘: 旋转体的半球顶, 半径 R
+    const profile = [
+      new THREE.Vector2(0.0001, h),
+      new THREE.Vector2(R * 0.32, h * 0.97),
+      new THREE.Vector2(R * 0.62, h * 0.84),
+      new THREE.Vector2(R * 0.86, h * 0.55),
+      new THREE.Vector2(R * 0.98, h * 0.18),
+      new THREE.Vector2(R, 0),
+      new THREE.Vector2(R * 0.9, -0.01),
+    ]
+    const dome = new THREE.LatheGeometry(profile, 64)
+    const dm = new THREE.Mesh(dome, mats.disc)
+    dm.name = 'Disc'
+    dm.position.y = topY - h * 0.4
+    dm.castShadow = true
+    g.add(dm)
+
+    // 花盘上的小花 (螺旋排列): 小球拉长成"籽", 越靠外越亮
+    const n = Math.max(6, Math.round(center.count))
+    const seeds = []
+    const seedColorA = new THREE.Color('#2a1608')
+    const seedColorB = new THREE.Color(color)
+    for (let i = 0; i < n; i++) {
+      const rr = R * Math.sqrt((i + 0.5) / n) * 0.94
+      const a = i * GOLDEN
+      const y = topY - h * 0.4 + h * (1 - Math.pow(rr / R, 2)) * 0.96 + 0.008
+      const seed = new THREE.ConeGeometry(0.012 * (R / 0.4) + 0.004, 0.024 * (R / 0.4) + 0.006, 6)
+      seed.translate(Math.cos(a) * rr, y, Math.sin(a) * rr)
+      const count = seed.getAttribute('position').count
+      const cArr = new Float32Array(count * 3)
+      const mix = rr / R
+      const c = seedColorA.clone().lerp(seedColorB, smoothstep(0.2, 1, mix))
+      for (let k = 0; k < count; k++) {
+        cArr[k * 3] = c.r
+        cArr[k * 3 + 1] = c.g
+        cArr[k * 3 + 2] = c.b
+      }
+      seed.setAttribute('color', new THREE.BufferAttribute(cArr, 3))
+      seeds.push(seed)
+    }
+    const sg = mergeGeometries(seeds, false)
+    seeds.forEach((x) => x.dispose())
+    const sm = new THREE.Mesh(sg, mats.seed)
+    sm.name = 'DiscFlorets'
+    g.add(sm)
+    return g
+  }
+
+  // 雌蕊: 子房 (旋转体) + 花柱 + 柱头裂片; 荷花时子房放大成莲蓬
+  const lotus = flower.headRadius > 0.115 && center.count > 15
+  const ovaryR = lotus ? R * 1.05 : R * 0.72
+  const ovaryH = lotus ? h2(0.14) : h2(0.1)
+  const prof = lotus
+    ? [
+        new THREE.Vector2(0.02, 0),
+        new THREE.Vector2(ovaryR * 0.7, ovaryH * 0.15),
+        new THREE.Vector2(ovaryR, ovaryH * 0.55),
+        new THREE.Vector2(ovaryR * 0.92, ovaryH * 0.95),
+        new THREE.Vector2(ovaryR * 0.55, ovaryH),
+        new THREE.Vector2(0.001, ovaryH * 0.96),
+      ]
+    : [
+        new THREE.Vector2(0.02, 0),
+        new THREE.Vector2(ovaryR * 0.7, ovaryH * 0.25),
+        new THREE.Vector2(ovaryR, ovaryH * 0.62),
+        new THREE.Vector2(ovaryR * 0.55, ovaryH),
+        new THREE.Vector2(0.001, ovaryH),
+      ]
+  function h2(v) { return v * ((flower.headHeight ?? 0.2) / 0.2) }
+
+  const ovary = new THREE.Mesh(new THREE.LatheGeometry(prof, 40), mats.pistil)
+  ovary.name = 'Ovary'
+  ovary.position.y = topY - ovaryH * 0.3
+  ovary.castShadow = true
+  g.add(ovary)
+
+  if (lotus) {
+    // 莲蓬顶面: 螺旋排布的莲子
+    const n = Math.max(6, Math.round(center.count))
+    const seeds = []
+    const seedC = new THREE.Color(color)
+    for (let i = 0; i < n; i++) {
+      const rr = ovaryR * 0.78 * Math.sqrt((i + 0.5) / n)
+      const a = i * GOLDEN
+      const y = topY - ovaryH * 0.3 + ovaryH * 0.95
+      const s = new THREE.SphereGeometry(0.012 * (R / 0.12), 8, 6)
+      s.translate(Math.cos(a) * rr, y, Math.sin(a) * rr)
+      const cnt = s.getAttribute('position').count
+      const arr = new Float32Array(cnt * 3)
+      const c = seedC.clone().multiplyScalar(0.65 + 0.25 * (rr / ovaryR))
+      for (let k = 0; k < cnt; k++) {
+        arr[k * 3] = c.r
+        arr[k * 3 + 1] = c.g
+        arr[k * 3 + 2] = c.b
+      }
+      s.setAttribute('color', new THREE.BufferAttribute(arr, 3))
+      seeds.push(s)
+    }
+    const sg = mergeGeometries(seeds, false)
+    seeds.forEach((x) => x.dispose())
+    const sm = new THREE.Mesh(sg, mats.seed)
+    sm.name = 'LotusSeeds'
+    g.add(sm)
+  } else {
+    const styleLen = Math.max(0.04, center.length ?? 0.15)
+    const style = buildTaperedTube(
+      [new THREE.Vector3(0, topY, 0), new THREE.Vector3(0.01, topY + styleLen * 0.55, 0.01), new THREE.Vector3(0, topY + styleLen, 0)],
+      () => 0.008 * (R / 0.1),
+      6, 6,
+    )
+    const sm = new THREE.Mesh(style, mats.pistil)
+    sm.name = 'Style'
+    g.add(sm)
+    const lobes = Math.max(2, Math.round(center.count))
+    const stigmas = []
+    for (let i = 0; i < lobes; i++) {
+      const a = (i / lobes) * TAU
+      const s = new THREE.SphereGeometry(0.016 * (R / 0.1), 8, 6)
+      s.scale(1, 1.6, 1)
+      s.translate(Math.cos(a) * 0.02 * (R / 0.1), topY + styleLen, Math.sin(a) * 0.02 * (R / 0.1))
+      stigmas.push(s)
+    }
+    const stg = mergeGeometries(stigmas, false)
+    stigmas.forEach((x) => x.dispose())
+    const stm = new THREE.Mesh(stg, mats.anther)
+    stm.name = 'Stigma'
+    g.add(stm)
+  }
+  return g
+}
+
+/** 主花茎: S 形 + 变径 */
+function buildStem(stem, pal, mats, rng) {
+  const L = Math.max(0.4, stem.length)
+  const bend = stem.bend * L
+  const pts = [
+    new THREE.Vector3(0, -0.02, 0),
+    new THREE.Vector3(bend * 0.35, L * 0.3, bend * 0.18),
+    new THREE.Vector3(-bend * 0.28, L * 0.66, bend * 0.1),
+    new THREE.Vector3(0, L, 0),
+  ]
+  const geo = buildTaperedTube(pts, (t) => stem.radius * (1.55 - 0.75 * t), 28, 10)
+  paintGeometry(geo, pal.stemColor)
+  const mesh = new THREE.Mesh(geo, mats.stem)
+  mesh.name = 'Stem'
+  mesh.castShadow = true
+  return { mesh, curve: new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5), length: L }
+}
+
+function buildLeaves(stem, stemCurve, stemLen, pal, mats, rng, seg) {
+  const count = Math.max(0, Math.round(stem.leaves))
+  if (!count) return null
+  const geos = []
+  for (let i = 0; i < count; i++) {
+    const t = 0.24 + (i / Math.max(1, count)) * 0.52
+    const at = stemCurve.getPointAt(clamp(t, 0.05, 0.9))
+    const yaw = i * GOLDEN + 0.7
+    const len = stem.leafSize * (0.85 + 0.3 * rng.next())
+    const geo = buildLeafGeometry(len, {
+      seg: { uSeg: Math.max(16, seg.uSeg * 0.7), vSeg: Math.max(22, seg.vSeg * 0.6) },
+      aspect: 0.56,
+      baseColor: pal.leafColor,
+      tipColor: pal.leafTipColor,
+      arch: 0.26,
+      cup: 0.14,
+      droop: 0.12,
+      reflex: 0.04,
+    })
+    const pitch = THREE.MathUtils.degToRad(70 + rng.jitter(14))
+    const m = new THREE.Matrix4().makeTranslation(at.x, at.y, at.z)
+    m.multiply(new THREE.Matrix4().makeRotationY(yaw))
+    m.multiply(new THREE.Matrix4().makeRotationX(pitch - Math.PI / 2))
+    m.multiply(new THREE.Matrix4().makeRotationZ(rng.jitter(0.16)))
+    geo.applyMatrix4(m)
+    geos.push(geo)
+  }
+  const merged = mergeGeometries(geos, false)
+  geos.forEach((g) => g.dispose())
+  const mesh = new THREE.Mesh(merged, mats.leaf)
+  mesh.name = 'Leaves'
+  mesh.castShadow = true
+  return mesh
+}
+
+/** 侧生花苞: 小花头 + 短枝 */
+function buildBuds(params, pal, seg, mats, rng, stemCurve, stemLen) {
+  const n = Math.max(0, Math.round(params.stem.buds))
+  if (!n) return null
+  const group = new THREE.Group()
+  group.name = 'Buds'
+  const budPetal = {
+    ...params.petal,
+    length: params.petal.length * 0.34,
+    width: params.petal.width * 0.34,
+    cup: Math.max(0.55, params.petal.cup),
+    arch: params.petal.arch * 0.6,
+  }
+  const budFlower = {
+    ...params.flower,
+    open: 0.05,
+    size: 1,
+    layers: 3,
+    petalsPerLayer: 4,
+    layerGrowth: 0,
+    headRadius: params.flower.headRadius * 0.5,
+    headHeight: params.flower.headHeight * 0.45,
+    pitchInner: 3,
+    pitchOuter: 10,
+    scaleInner: 0.9,
+    scaleOuter: 1,
+    sizeVar: 0.05,
+    pitchJitter: 2,
+    rollJitter: 0.05,
+    yawJitter: 0.02,
+    symmetry: 0,
+  }
+  const budCenter = { ...params.center, type: 'none' }
+  const budScale = 0.42 * (params.flower.size ?? 1)
+
+  for (let i = 0; i < n; i++) {
+    const t = 0.45 + (i / Math.max(1, n)) * 0.28
+    const root = stemCurve.getPointAt(clamp(t, 0.2, 0.85))
+    const yaw = i * 2.1 + 1.2
+    const out = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw))
+    const branchLen = stemLen * 0.16
+    const tip = root.clone().addScaledVector(out, branchLen).add(new THREE.Vector3(0, branchLen * 0.55, 0))
+    const branch = buildTaperedTube(
+      [root, root.clone().addScaledVector(out, branchLen * 0.55).add(new THREE.Vector3(0, 0.02, 0)), tip],
+      (u) => params.stem.radius * 0.55 * (1.1 - 0.5 * u),
+      10, 6,
+    )
+    paintGeometry(branch, pal.stemColor)
+    const bm = new THREE.Mesh(branch, mats.stem)
+    bm.castShadow = true
+    group.add(bm)
+
+    const head = buildHead(budFlower, budPetal, budCenter, pal, { uSeg: Math.min(seg.uSeg, 22), vSeg: Math.min(seg.vSeg, 32) }, rng, mats, {
+      withCenter: false,
+      sepals: 3,
+      sepalSize: 0.4,
+      scale: budScale,
+    })
+    head.position.copy(tip)
+    group.add(head)
+  }
+  return group
+}
+
+/**
+ * 主入口: 生成整枝花
+ * @param {object} params 完整参数
+ * @param {object} mats   {petal, sepal, leaf, stem, filament, anther, disc, seed, pistil}
+ * @param {object} seg    {uSeg, vSeg}
+ */
+export function buildFlower(params, mats, seg) {
+  const t0 = performance.now()
+  const pal = paletteFromMaterial(params.material)
+  const rng = new Rng(params.seed, 'flower')
+  const rngPetal = rng.fork('petals')
+  const rngStem = rng.fork('stem')
+  const rngBud = rng.fork('buds')
+
+  const group = new THREE.Group()
+  group.name = 'FastFlower'
+
+  const head = buildHead(params.flower, params.petal, params.center, pal, seg, rngPetal, mats, {
+    sepals: params.stem.sepals,
+    sepalSize: params.stem.sepalsSize,
+  })
+  head.position.y = params.stem.length
+  group.add(head)
+
+  const stemData = buildStem(params.stem, pal, mats, rngStem)
+  group.add(stemData.mesh)
+
+  const leaves = buildLeaves(params.stem, stemData.curve, stemData.length, pal, mats, rngStem, seg)
+  if (leaves) group.add(leaves)
+
+  const buds = buildBuds(params, pal, seg, mats, rngBud, stemData.curve, stemData.length)
+  if (buds) group.add(buds)
+
+  // 统计: 包围盒 + 顶点/三角面 (含花苞)
+  let verts = 0
+  let tris = 0
+  let meshCount = 0
+  group.traverse((o) => {
+    if (o.isMesh && o.geometry) {
+      const s = geometryStats(o.geometry)
+      verts += s.verts
+      tris += s.tris
+      meshCount++
+    }
+  })
+  const box = new THREE.Box3().setFromObject(group)
+  const size = box.getSize(new THREE.Vector3())
+  const center = box.getCenter(new THREE.Vector3())
+  const buildMs = performance.now() - t0
+
+  return {
+    group,
+    stats: {
+      petals: head.userData.petalCount,
+      verts,
+      tris,
+      meshes: meshCount,
+      buildMs,
+      height: size.y,
+      width: Math.max(size.x, size.z),
+      center,
+      box,
+    },
+  }
+}

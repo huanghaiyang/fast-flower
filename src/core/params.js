@@ -1,0 +1,168 @@
+/**
+ * 参数模型
+ * ------------------------------------------------------------
+ * 全部可调参数集中在这里, 面板只读写 state.params, 几何层只读这份结构。
+ * 结构分五块:
+ *   flower  朵型: 开放度 / 层数 / 每层花瓣数 / 层间张角与缩放
+ *   petal   单片花瓣的曲面: 轮廓 (长宽/基部/最宽处/尖端) + 形变 (杯状/弓弯/反卷/褶皱/扭转/厚度)
+ *   center  花心: 雄蕊群 / 花盘 / 雌蕊 / 无
+ *   stem    花茎、叶片、萼片、花苞
+ *   material 颜色与光照 (花瓣着色器 uniform)
+ *   quality  细分与场景
+ *
+ * 预设只覆盖"形态 + 配色", seed 与 quality 由用户自己保留 —— 换花型不会重置种子/画质。
+ */
+import { PRESETS, getPreset } from './presets.js'
+
+export { PRESETS, getPreset }
+
+export const QUALITY_LEVELS = {
+  draft: { label: '草图 (快)', uSeg: 22, vSeg: 32 },
+  standard: { label: '标准', uSeg: 34, vSeg: 50 },
+  high: { label: '高 (推荐)', uSeg: 50, vSeg: 74 },
+  ultra: { label: '极致 (慢)', uSeg: 74, vSeg: 108 },
+}
+
+const deepClone = (v) => JSON.parse(JSON.stringify(v))
+
+export const DEFAULT_PARAMS = {
+  seed: 20261209,
+  preset: 'rose',
+  flower: {
+    open: 0.78,            // 0 = 花苞, 1 = 完全盛开
+    size: 1.0,             // 整朵花缩放
+    layers: 6,             // 花瓣层数
+    petalsPerLayer: 6,     // 最内层花瓣数
+    layerGrowth: 0.12,     // 每向外一层花瓣数增量比例
+    headRadius: 0.11,      // 花托半径
+    headHeight: 0.22,      // 花瓣层沿花托的分布高度
+    pitchInner: 16,        // 内层花瓣与竖直方向夹角 (度)
+    pitchOuter: 88,        // 外层花瓣张角 (度)
+    scaleInner: 0.55,      // 内层花瓣缩放
+    scaleOuter: 1.0,       // 外层花瓣缩放
+    sizeVar: 0.06,         // 逐瓣尺寸随机
+    pitchJitter: 4,        // 逐瓣张角抖动 (度)
+    rollJitter: 0.12,      // 逐瓣绕自身轴滚转抖动 (弧度)
+    yawJitter: 0.06,       // 逐瓣方位角抖动 (弧度)
+    goldenAngle: true,     // 层间按黄金角错位
+    symmetry: 0,           // >0 时把每层花瓣数强制为该值 (0 = 不限制)
+  },
+  petal: {
+    length: 0.78,          // 花瓣长度 (世界单位, 1 ≈ 10cm)
+    width: 0.72,           // 最大宽度
+    baseWidth: 0.12,       // 基部半宽 / 最大半宽
+    widestAt: 0.42,        // 最宽处位置 (0..1)
+    tipShape: 'round',     // round | point | notch | spatula
+    tipWidth: 0.22,        // 尖端半宽比
+    notch: 0.0,            // 尖端凹缺深度 (相对长度)
+    cup: 0.38,             // 横向杯状内凹
+    arch: 0.16,            // 纵向弓弯 (中段上拱)
+    droop: 0.08,           // 尖端下垂
+    reflex: 0.35,          // 边缘反卷 (负值前卷)
+    twist: 0.22,           // 沿长度的扭转 (弧度)
+    ruffle: 0.06,          // 边缘褶皱幅度
+    ruffleFreq: 2.4,       // 褶皱频率 (沿长度的波数)
+    ruffleVar: 0.7,        // 逐瓣褶皱相位/幅度随机
+    asym: 0.07,            // 左右不对称
+    plump: 0.12,           // 中段鼓胀 (表面体积感)
+    keel: 0.18,            // 中肋脊
+    edgeWaveZ: 0.35,       // 褶皱沿长度方向的占比
+    veinCount: 11,         // 脉纹条数 (着色器)
+    thickness: 0.0085,     // 花瓣真实厚度 (双层壳体, 1 ≈ 10cm → 0.85mm)
+    micro: 0.6,            // 微观起伏强度 (打碎"数学曲面"的完美高光)
+    lip: 0.32,             // 边缘卷唇 (最外侧上翘, 让轮廓是弧线而不是硬边)
+  },
+  center: {
+    type: 'stamens',       // stamens | disc | pistil | none
+    count: 40,
+    radius: 0.1,
+    length: 0.18,
+    anther: 0.032,
+    spread: 0.7,
+  },
+  stem: {
+    length: 1.75,
+    bend: 0.12,
+    radius: 0.03,
+    leaves: 3,
+    leafSize: 0.55,
+    sepals: 5,
+    sepalsSize: 0.5,
+    buds: 0,
+  },
+  material: {
+    baseColor: '#d94a72',
+    tipColor: '#ffd7e2',
+    throatColor: '#8e1f43',
+    veinStrength: 0.38,
+    translucency: 0.8,
+    sheen: 0.6,
+    roughness: 0.52,
+    emissive: 0.0,
+    centerColor: '#f2c14e',
+    stemColor: '#3f7a3a',
+    leafColor: '#356b35',
+    leafTipColor: '#7bbf58',
+  },
+  quality: {
+    level: 'high',
+    adaptive: true,
+    shadow: true,
+    bloom: true,
+    autoRotate: false,
+    background: 'studio',
+    wireframe: 'off',
+    ground: true,
+  },
+}
+
+/** 生成一份可编辑的默认参数 */
+export function createParams(presetId = 'rose') {
+  const base = deepClone(DEFAULT_PARAMS)
+  applyPresetToParams(base, presetId, { keepSeed: true })
+  return base
+}
+
+/** 把预设深合并进一份参数, 未列出的字段保持原值 */
+export function applyPresetToParams(params, presetId, { keepSeed = true } = {}) {
+  const preset = getPreset(presetId)
+  const seed = params.seed
+  for (const group of ['flower', 'petal', 'center', 'stem', 'material']) {
+    if (!preset[group]) continue
+    for (const [k, v] of Object.entries(preset[group])) {
+      params[group][k] = typeof v === 'object' ? deepClone(v) : v
+    }
+  }
+  params.preset = preset.id
+  if (keepSeed) params.seed = seed
+  return params
+}
+
+export function cloneParams(params) {
+  return deepClone(params)
+}
+
+/**
+ * 当前画质档位的细分段数。
+ * 自适应: 按"层数 × 每层花瓣数"估算顶点量, 超过 30 万就把 u/v 同比缩小,
+ * 保证拖动滑杆时不会因为某个花型花瓣特别多而卡死。
+ */
+export function resolveSegments(params) {
+  const level = QUALITY_LEVELS[params.quality.level] || QUALITY_LEVELS.high
+  let uSeg = level.uSeg
+  let vSeg = level.vSeg
+  if (params.quality.adaptive) {
+    const layers = Math.max(1, Math.round(params.flower.layers))
+    const per = Math.max(1, Math.round(params.flower.petalsPerLayer))
+    const estimated = layers * per * 2.4
+    const budgetVerts = 1200000 // 双层壳体后预算翻倍: 目标是"面数够高", 但不是无限
+    const shell = (params.petal?.thickness ?? 0) > 0.0001 ? 2 : 1
+    const perPetal = (uSeg + 1) * (vSeg + 1) * shell
+    if (estimated * perPetal > budgetVerts) {
+      const k = Math.sqrt(budgetVerts / (estimated * perPetal))
+      uSeg = Math.max(12, Math.floor(uSeg * k))
+      vSeg = Math.max(16, Math.floor(vSeg * k))
+    }
+  }
+  return { uSeg, vSeg, label: level.label }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.shots/
+.chrome-profile*/
+*.log
+.DS_Store
+.vite/
