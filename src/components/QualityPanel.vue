@@ -11,6 +11,10 @@
     <SelectRow label="背景" v-model="q.background" :options="backgrounds" hint="摄影棚 / 墨黑 / 晨雾 / 夜蓝" />
     <ToggleRow label="地面与投影" v-model="q.ground" hint="关闭后只留花体, 适合抠图/预览" />
     <ToggleRow label="阴影" v-model="q.shadow" hint="主光投影; 关掉可提升低端设备帧率" />
+    <ToggleRow label="光追遮蔽" v-model="q.rayTracing"
+      hint="构建时对每片花瓣发射光线与所有花瓣求交, 算出天光被挡掉多少 (射线追踪 AO)。关掉后花心只剩按层压暗, 层次会糊成一团" />
+    <SelectRow label="光追采样" v-model="q.rtRays" :options="rayOptions"
+      :hint="'每个采样点的光线数; 越多越细腻, 构建越慢 (当前 ' + rayOptions.length + ' 档)'" />
     <ToggleRow label="自动旋转" v-model="q.autoRotate" hint="相机绕花缓慢环绕, 方便观察背面" />
     <ToggleRow label="线框" v-model="q.wireframe" hint="显示三角面, 用于检查曲面细分是否足够" />
   </Section>
@@ -32,6 +36,13 @@ const levels = Object.entries(QUALITY_LEVELS).map(([value, v]) => ({
   value,
   label: `${v.label} · ${v.uSeg}×${v.vSeg}`,
 }))
+
+const rayOptions = [
+  { value: 4, label: '4 条 · 快' },
+  { value: 6, label: '6 条 · 标准' },
+  { value: 10, label: '10 条 · 细腻' },
+  { value: 16, label: '16 条 · 慢' },
+]
 
 const backgrounds = [
   { value: 'studio', label: '米白摄影棚' },

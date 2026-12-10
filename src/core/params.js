@@ -52,6 +52,7 @@ export const DEFAULT_PARAMS = {
     width: 0.72,           // 最大宽度
     baseWidth: 0.12,       // 基部半宽 / 最大半宽
     widestAt: 0.42,        // 最宽处位置 (0..1)
+    claw: 0.35,            // 瓣爪收窄: 0 = 一离瓣根就张开, 1 = 前段保持窄柄再展成瓣身
     tipShape: 'round',     // round | point | notch | spatula
     tipWidth: 0.22,        // 尖端半宽比
     notch: 0.0,            // 尖端凹缺深度 (相对长度)
@@ -108,6 +109,9 @@ export const DEFAULT_PARAMS = {
     level: 'high',
     adaptive: true,
     shadow: true,
+    // 光追遮蔽: 构建时对花瓣发射光线求交, 把"天光被挡掉多少"烘进顶点
+    rayTracing: true,
+    rtRays: 6,
     bloom: true,
     autoRotate: false,
     background: 'studio',

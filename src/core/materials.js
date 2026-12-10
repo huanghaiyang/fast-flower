@@ -36,15 +36,18 @@ varying vec3 vNormalW;
 varying vec3 vViewDir;
 varying vec3 vPetal;
 varying vec4 vShadowCoord;
+varying float vAO;
 
 uniform mat4 uShadowMatrix;
 
 attribute vec3 aPetal;
+attribute float aAO;
 
 void main() {
   vUv = uv;
   vColorW = color;
   vPetal = aPetal;
+  vAO = aAO;
 
   vec4 world = modelMatrix * vec4(position, 1.0);
   vNormalW = normalize(mat3(modelMatrix) * normal);
@@ -88,8 +91,16 @@ varying vec3 vNormalW;
 varying vec3 vViewDir;
 varying vec3 vPetal;
 varying vec4 vShadowCoord;
+varying float vAO;
 
 ${NOISE_GLSL}
+
+// 光追遮蔽: 构建时对每片花瓣发射光线求交烘出来的可见度 (0..1)。
+// 0 = 被包得严严实实 (花心最深处), 1 = 完全露天。
+// 它和阴影贴图不是一回事: 贴图给的是"主光被谁挡住", 这个给的是"天光还剩多少"。
+float rtAO() {
+  return clamp(vAO, 0.0, 1.0);
+}
 
 // 自阴影: 主光方向渲染一张深度图, 花瓣之间互相遮挡 —— 这是"层叠感"的唯一可靠来源。
 // 没有它, 每片花瓣都是均匀受光的塑料片, 无论几何多细都会显得假。
@@ -148,20 +159,26 @@ void main() {
 
   // 花瓣间的互相遮挡 (自阴影贴图)
   float sh = sampleShadow(N);
+  // 光追遮蔽: 天光被花瓣自己挡掉多少 (逐顶点烘的, 与光源方向无关)
+  float ao = pow(rtAO(), 1.15);
 
   // 半球环境 + 主光 (wrap diffuse 让花瓣背光面不死黑)
-  vec3 col = albedo * (uSkyColor * 0.26 + uGroundColor * 0.06) * mix(0.85, 1.0, sh);
-  col += albedo * uKeyColor * wrap * 0.86 * mix(0.48, 1.0, sh);
-  col += albedo * uFillColor * fill * 0.18 * mix(0.65, 1.0, sh);
+  // 半球环境压下来、主光提上去: 环境光一旦过强, 弯曲的花瓣就会被照成一块平板,
+  // 曲面细不细全废 —— 明暗梯度才是"曲面"能被看见的唯一原因。
+  vec3 col = albedo * (uSkyColor * 0.19 + uGroundColor * 0.05) * mix(0.85, 1.0, sh) * mix(0.22, 1.0, ao);
+  col += albedo * uKeyColor * wrap * 0.95 * mix(0.48, 1.0, sh) * mix(0.68, 1.0, ao);
+  col += albedo * uFillColor * fill * 0.13 * mix(0.65, 1.0, sh) * mix(0.38, 1.0, ao);
 
-  // 边缘色素沉着: 真实花瓣的瓣缘往往比瓣心更深, 一圈极淡的描边能让轮廓"长"进花瓣里
-  float edgeTint = smoothstep(0.88, 1.0, abs(vUv.x - 0.5) * 2.0);
-  col *= mix(1.0, 0.9, edgeTint * 0.6);
+  // 瓣缘: 边缘是最薄的地方, 光会透出来 —— 所以瓣缘不是"加深", 而是"更亮、更透",
+  // 这一圈薄边正是花瓣与"剪出来的纸片"最直接的区别 (纸片的边缘是一条硬直线), 且会让轮廓边缘发亮
+  float edgeTint = smoothstep(0.86, 1.0, abs(vUv.x - 0.5) * 2.0);
 
   // 透光: 逆光时瓣尖最亮 —— 这是薄花瓣的灵魂; 被遮挡的部分也靠它保住颜色, 不至于发黑
   float back = pow(clamp(dot(-N, L) * 0.5 + 0.5, 0.0, 1.0), 2.6);
   vec3 trans = mix(albedo, uTransColor, 0.38);
   col += trans * uKeyColor * back * uTranslucency * 0.55;
+  col += trans * uKeyColor * edgeTint * 0.22;
+  col *= mix(1.0, 0.9, edgeTint * 0.75);
   // 薄片侧面透光: 掠射角上花瓣会"透亮", 是花瓣与纸片最直观的区别
   float thin = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
   col += trans * uKeyColor * thin * uTranslucency * 0.22;
@@ -174,7 +191,7 @@ void main() {
   // 高光: 用 GGX 的近似幂次, 粗糙度越低越尖
   float specPow = mix(6.0, 38.0, 1.0 - uRoughness);
   float spec = pow(max(dot(N, H), 0.0), specPow);
-  col += uKeyColor * spec * (0.012 + uSheen * 0.07) * mix(0.1, 1.0, sh);
+  col += uKeyColor * spec * (0.007 + uSheen * 0.045) * mix(0.1, 1.0, sh);
 
   // 壳体边缘: 圆角处在掠射角上更亮一点, 让"厚度"看得见
   float rimRoll = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.0);
@@ -192,12 +209,13 @@ void main() {
     else if (uTerm < 7.5) t = 1.0;
     else if (uTerm < 8.5) t = sampleShadow(N);
     else if (uTerm < 9.5) t = uShadowOn;
+    else if (uTerm < 10.5) t = rtAO();
     else {
       vec3 sc = vShadowCoord.xyz / max(1e-6, vShadowCoord.w);
       col = vec3(fract(sc.x), fract(sc.y), fract(sc.z));
       t = 1.0;
     }
-    col = (uTerm > 6.5 && uTerm < 7.5) ? albedo : ((uTerm > 9.5) ? col : vec3(t));
+    col = (uTerm > 6.5 && uTerm < 7.5) ? albedo : ((uTerm > 9.5 && uTerm < 10.5) ? col : vec3(t));
   }
 
   // 花喉压暗 (基部收进花托, 自然有遮蔽)

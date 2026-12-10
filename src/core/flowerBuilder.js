@@ -18,6 +18,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { Rng } from './rng.js'
 import { buildPetalGeometry, buildLeafGeometry } from './petal.js'
+import { bakePetalAO, sampleAO } from './raytrace.js'
 import { buildTaperedTube, paintGeometry, geometryStats } from './geometryUtils.js'
 
 const TAU = Math.PI * 2
@@ -27,6 +28,40 @@ const lerp = (a, b, t) => a + (b - a) * t
 const smoothstep = (a, b, x) => {
   const t = clamp((x - a) / (b - a), 0, 1)
   return t * t * (3 - 2 * t)
+}
+
+const AO_NU = 4
+const AO_NV = 6
+
+/**
+ * 光追遮蔽烘焙: 对每片花瓣发射光线求交, 把可见度写进顶点属性 aAO。
+ * 这里刻意只做"遮蔽"(与光源方向无关), 直接光仍然走阴影贴图 ——
+ * 两者职责分开, 换灯光时不用重烘。
+ */
+function bakeAOForJobs(jobs, flower, opts = {}) {
+  const cfg = opts.ao || {}
+  if (!jobs.length || cfg.enabled === false) return
+  const headRadius = flower.headRadius ?? 0.1
+  const grids = bakePetalAO(jobs, {
+    rays: cfg.rays ?? 6,
+    nu: AO_NU,
+    nv: AO_NV,
+    // 射线最远只看 4~5 个花头半径: 再远的遮挡对花瓣亮度没有意义, 白烧算力
+    maxT: cfg.maxT ?? Math.max(0.25, headRadius * 4.5),
+    center: new THREE.Vector3(0, (flower.headHeight ?? 0.2) * 0.55, 0),
+    seed: 17,
+  })
+  for (let i = 0; i < jobs.length; i++) {
+    const j = jobs[i]
+    const grid = grids[i]
+    const pos = j.geo.attributes.position
+    const attr = j.geo.attributes.aAO
+    if (!attr) continue
+    for (let k = 0; k < pos.count; k++) {
+      attr.array[k] = sampleAO(grid, AO_NU, AO_NV, pos.getX(k), pos.getZ(k), j.wid, j.len)
+    }
+    attr.needsUpdate = true
+  }
 }
 
 function paletteFromMaterial(m) {
@@ -63,6 +98,8 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
   const open = clamp(flower.open, 0, 1)
   const openFactor = 0.16 + 0.84 * open
   const petalGeos = []
+  // 光追遮蔽用: 每片花瓣的几何 + 它的组装矩阵 + 局部尺寸 (AO 要在局部坐标里采样)
+  const petalJobs = []
   let petalCount = 0
 
   // 花心内卷: 一圈窄而向内合拢的小瓣, 把轴心封住, 形成玫瑰那种紧卷的花心
@@ -113,7 +150,10 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
     for (let i = 0; i < count; i++) {
       const yaw = yawBase + (i / count) * TAU + rng.jitter(flower.yawJitter ?? 0.05)
       const layerScale = lerp(flower.scaleInner ?? 0.6, flower.scaleOuter ?? 1, t)
-      const s = layerScale * (1 + rng.jitter(flower.sizeVar ?? 0.05)) * (0.86 + 0.14 * open)
+      // 尺寸抖动按层放大: 真实玫瑰外层花瓣大小差异很大, 全层同一个 ±7% 会得到
+      // 一个近乎正圆的外轮廓, 一眼就是"程序生成的"。外瓣放开到接近 ±15%。
+      const sVar = (flower.sizeVar ?? 0.05) * lerp(0.55, 2.0, t)
+      const s = layerScale * (1 + rng.jitter(sVar)) * (0.86 + 0.14 * open)
       const roll = rng.jitter(flower.rollJitter ?? 0.1)
       const pitchJ = THREE.MathUtils.degToRad(rng.jitter(flower.pitchJitter ?? 4))
       // 同层内每片略往外推一点: 像瓦片一样层层叠压, 而不是插进邻居的身体里
@@ -124,22 +164,31 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
       //   再宽就一定和左右邻居相交 —— 两个曲面相交会切出一条笔直的硬边, 一眼就"假"。
       //   内层半径小, 弧长上限自然把花瓣收窄, 这正是花心为什么比外瓣窄。
       const arc = (TAU * r) / Math.max(3, count)
-      const capWidth = (arc * 2.3) / Math.max(1e-4, petal.width)
+      // ★ 宽度上限: 只用来兜住"内层半径极小 + 花瓣极宽"这种病态情况。
+      //   早期按 3.5r 卡包角会把玫瑰压成大丽花的尖刀片 —— 真实的玫瑰花瓣就是大叠抱,
+      //   柔化穿插靠的是张角/滚转的随机化 + 内外层压深, 不是把瓣削窄。
+      const capWidth = (arc * 7.5) / Math.max(1e-4, petal.width)
 
       const vary = {
         lengthScale: 1 + rng.jitter(0.045),
+        // 外翻梯度: 内瓣竖直包住花心 (0.5×), 外瓣真正翻出去 (1.35×)
+        reflexScale: layers > 1 ? lerp(0.5, 1.35, smoothstep(0.15, 1, t)) : 1,
         // 内层收窄 + 圆周上限: 窄半径处瓣要更窄, 否则必然互相穿插, 露出刀片状的相交残片
         widthScale: Math.min(
           lerp(0.6, 1.02, smoothstep(0, 0.8, t)) * (1 + rng.jitter(0.04)),
           capWidth,
         ),
         rufflePhase: rng.float(0, TAU) * (petal.ruffleVar ?? 0.5),
-        ruffleScale: 1 + rng.jitter(0.35 * (petal.ruffleVar ?? 0.5)),
+        // 褶皱也向外层递增: 外层花瓣是被撑开的, 边缘波浪最大; 内层紧卷的瓣几乎是平的。
+        // 只让外层起浪, 轮廓线才会散开成"花瓣堆", 不再是一个规整的圆盘。
+        ruffleScale: 1 + rng.jitter(0.35 * (petal.ruffleVar ?? 0.5)) + 0.5 * smoothstep(0.35, 1, t),
         asymScale: 1 + rng.jitter(0.5),
-        tint: 1 + rng.jitter(0.07),
+        tint: 1 + rng.jitter(0.09),
+        hueShift: rng.jitter(1),
         tipShift: rng.jitter(0.06),
-        // 内层压暗: 有了真实自阴影后只做轻微补足, 过重会把花心压成黑块
-        shade: lerp(0.82, 1.03, smoothstep(0, 0.9, t)) * (1 + rng.jitter(0.03)),
+        // 内层压暗: 有了真实自阴影 + 光追遮蔽后, 这里只做很轻的补足 ——
+// 之前 0.82 是给"没有 AO"的日子兜底的, 现在再压一档就会把花心糊成黑块
+        shade: lerp(0.92, 1.03, smoothstep(0, 0.9, t)) * (1 + rng.jitter(0.03)),
       }
       const geo = buildPetalGeometry(petal, seg, vary, pal, {
         rand: rng.next(),
@@ -152,12 +201,23 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
       m.multiply(new THREE.Matrix4().makeRotationX(pitch + pitchJ - Math.PI / 2))
       m.multiply(new THREE.Matrix4().makeRotationZ(roll))
       m.scale(new THREE.Vector3(s, s, s))
-      geo.applyMatrix4(m)
-      petalGeos.push(geo)
+      petalJobs.push({
+        geo,
+        matrix: m,
+        len: petal.length * vary.lengthScale,
+        wid: petal.width * vary.widthScale,
+      })
       petalCount++
     }
   }
 
+  // 光追遮蔽: 先按每片花瓣的实际姿态烘出可见度, 再统一做坐标变换与合并。
+  // 必须在这之前不 applyMatrix4 —— 采样是在花瓣局部坐标 (x 宽, z 长) 里做的。
+  bakeAOForJobs(petalJobs, flower, opts)
+  for (const j of petalJobs) {
+    j.geo.applyMatrix4(j.matrix)
+    petalGeos.push(j.geo)
+  }
   const petalGeo = mergeGeometries(petalGeos, false)
   petalGeos.forEach((g) => g.dispose())
   const petals = new THREE.Mesh(petalGeo, mats.petal)
@@ -547,6 +607,13 @@ export function buildFlower(params, mats, seg) {
   const head = buildHead(params.flower, params.petal, params.center, pal, seg, rngPetal, mats, {
     sepals: params.stem.sepals,
     sepalSize: params.stem.sepalsSize,
+    ao: {
+      // ?rt=0 关掉光追遮蔽 (对比用)
+      enabled:
+        params.quality?.rayTracing !== false &&
+        !(typeof location !== 'undefined' && new URLSearchParams(location.search).get('rt') === '0'),
+      rays: params.quality?.rtRays ?? 6,
+    },
   })
   head.position.y = params.stem.length
   group.add(head)

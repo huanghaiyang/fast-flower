@@ -7,6 +7,7 @@ param(
   [string]$Presets = '',
   [int]$Crop = 640,
   [int]$Port = 5183,
+  [string]$Win = '1600,1000',
   [string]$Extra = ''
 )
 
@@ -14,6 +15,11 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $shots = Join-Path $root '.shots'
 New-Item -ItemType Directory -Force -Path $shots | Out-Null
+
+# 端口必须干净: 否则新 vite 起不来, chrome 会连到上一次残留的 dev server 上,
+# 表现是"截图永远不返回"或"截出纯黑帧", 而且很容易误判成渲染代码有问题。
+$busy = (netstat -ano | Select-String "LISTENING" | Select-String ":$Port\s")
+if ($busy) { Write-Output "端口 $Port 已被占用, 请换 -Port 或先清掉残留 dev server"; exit 2 }
 
 $list = if ($Presets) { $Presets -split ',' | Where-Object { $_ } } else {
   @('rose', 'peony', 'cherry', 'lily', 'tulip', 'sunflower', 'chrysanthemum', 'lotus', 'camellia', 'dahlia')
@@ -23,7 +29,8 @@ $vite = Start-Process -FilePath "node" -ArgumentList "node_modules\vite\bin\vite
   -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $root '.vite.out.log') -RedirectStandardError (Join-Path $root '.vite.err.log')
 
 $ok = $false
-for ($i = 0; $i -lt 60; $i++) {
+# 冷启动时 vite 预构建依赖可能要 20s 以上, 等够 60s
+for ($i = 0; $i -lt 150; $i++) {
   Start-Sleep -Milliseconds 400
   $code = & curl.exe -s -o NUL -w "%{http_code}" --max-time 3 "http://127.0.0.1:$Port/"
   if ($code -eq '200') { $ok = $true; break }
@@ -37,10 +44,12 @@ try {
   foreach ($p in $list) {
     $png = Join-Path $shots "$Tag-$p.png"
     $profile = Join-Path $root ".chrome-profile-$Tag-$p"
-    $url = "http://127.0.0.1:$Port/?fresh=1&freeze=45&preset=$p&frame=head&elev=$Elev&azim=$Azim$Extra"
+    # freeze=6: swiftShader 软件光栅化一帧要几十秒, 帧数必须压到最低;
+# aa=0 关掉 MSAA, 否则软件光栅化会在多重采样上再翻几倍开销
+$url = "http://127.0.0.1:$Port/?fresh=1&freeze=26&aa=0&preset=$p&frame=head&elev=$Elev&azim=$Azim$Extra"
     & $chrome --headless=new --use-angle=swiftshader --enable-unsafe-swiftshader `
       --disable-dev-shm-usage --hide-scrollbars --user-data-dir="$profile" `
-      --window-size=1600,1000 --virtual-time-budget=9000 --screenshot="$png" "$url" 2>&1 | Out-Null
+      --window-size=$Win --virtual-time-budget=9000 --screenshot="$png" "$url" 2>&1 | Out-Null
 
     if (Test-Path $png) {
       $src = [System.Drawing.Image]::FromFile($png)

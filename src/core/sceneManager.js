@@ -508,11 +508,14 @@ export class FlowerScene {
     // headless Chrome 的 --virtual-time-budget 只有在页面不再排帧时才会走完,
     // 一旦我们无限 rAF, 虚拟时间就卡住, --screenshot 会一直不返回。
     if (this.freezeAfter > 0) {
+      // 只有"已经有花"的帧才计数 —— 否则构建动画期间就把帧数耗光, 截出来是空画布
+      if (this.flower) this.freezeFrames++
       if (this.freezeFrames >= this.freezeAfter) return
-      this.freezeFrames++
     }
     this.raf = requestAnimationFrame(this._animate)
-    const dt = Math.min(0.05, this.clock.getDelta())
+    // 截图模式下用固定步长, 让取景动画在极少的帧内走完 —— 软件光栅化一帧要好几秒,
+    // 按真实时间推进的话十几帧才刚起步, 截出来的还是没取好景的构图。
+    const dt = this.freezeAfter > 0 ? 0.1 : Math.min(0.05, this.clock.getDelta())
 
     if (this.camTween) {
       const tw = this.camTween

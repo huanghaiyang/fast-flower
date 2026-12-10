@@ -7,6 +7,7 @@
     <SliderRow label="花瓣宽度" v-model="p.width" :min="0.1" :max="1.3" :step="0.01" hint="最大宽度; 与长度共同决定长宽比" />
     <SliderRow label="基部宽度" v-model="p.baseWidth" :min="0.02" :max="0.6" :step="0.01" hint="瓣根半宽 / 最大半宽; 越大瓣根越粗 (郁金香/向日葵)" />
     <SliderRow label="最宽处位置" v-model="p.widestAt" :min="0.2" :max="0.7" :step="0.01" hint="0 = 靠近瓣根, 1 = 靠近瓣尖" />
+    <SliderRow label="瓣爪收窄" v-model="p.claw" :min="0" :max="1" :step="0.01" hint="瓣根前段保持窄柄再展成瓣身; 0 = 一离瓣根就张开 (像插了张圆片), 1 = 明显瓣爪" />
     <SelectRow label="尖端形状" v-model="p.tipShape" :options="tipOptions" hint="圆钝 / 尖头 / 缺口 (樱花) / 匙形 (菊花舌瓣)" />
     <SliderRow label="尖端宽度" v-model="p.tipWidth" :min="0" :max="0.6" :step="0.01" hint="瓣尖半宽比; 尖瓣接近 0, 樱花式裂片需要 0.3 以上" />
     <SliderRow label="尖端缺口" v-model="p.notch" :min="0" :max="0.5" :step="0.01" hint="只对缺口形有效: 中间被拉回的深度 (相对长度)" />

@@ -43,8 +43,13 @@ function widthProfile(v, p) {
   let w
   if (v <= peak) {
     const t = v / peak
-    // 基部窄爪 → 最宽处: 用 sin 平滑张开, 保证 v=0 处导数有限
-    w = base + (1 - base) * Math.pow(Math.sin(t * Math.PI * 0.5), 1.2)
+    // 基部窄爪 → 最宽处。两条曲线之间插值:
+    //   s1 = sin^1.2  —— 一离开瓣根就迅速张开, 底面像块直接怼进花托的圆片
+    //   s2 = smoothstep^1.6 —— 前 20% 一直保持窄柄, 之后才张成瓣身, 这才是瓣爪
+    const s1 = Math.pow(Math.sin(t * Math.PI * 0.5), 1.2)
+    const s2 = Math.pow(t * t * (3 - 2 * t), 1.6)
+    const clawT = clamp(p.claw ?? 0, 0, 1)
+    w = base + (1 - base) * (s1 + (s2 - s1) * clawT)
   } else {
     const t = (v - peak) / (1 - peak)
     if (p.tipShape === 'point') {
@@ -96,18 +101,24 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
   const cup = p.cup
   const arch = p.arch
   const droop = p.droop
-  const reflex = p.reflex
+  // 反卷量随层数放大: 真实玫瑰的外瓣是往外"翻"出去的, 内瓣几乎竖直。
+// 如果全朵用同一个 reflex, 所有花瓣的法线方向都一样, 整朵花会被照成一块平板。
+  const reflex = p.reflex * (vary.reflexScale ?? 1)
   const plump = p.plump
   const keel = p.keel
   const tipShift = vary.tipShift ?? 0
   const micro = Math.max(0, p.micro ?? 0.5)
-  const microAmp = length * 0.0018
+  // 微观起伏振幅: 之前 0.0018×length 在 5cm 的花瓣上只有 1.7mm, 高光上完全看不出来,
+// 表面就成了"数学光滑" = 塑料。放到 0.005 之后高光会有细碎的流动, 才是花瓣的质感。
+  // 上限压在 0.006, 再大就不再是"微"观起伏, 会变成橘子皮。
+  const microAmp = length * 0.005
   const lip = p.lip ?? 0.3
 
   const baseC = toColor(pal.baseColor)
   const tipC = toColor(pal.tipColor)
   const throatC = toColor(pal.throatColor)
   const tint = vary.tint ?? 1
+  const hueShift = vary.hueShift ?? 0
   // 逐层环境遮蔽: 内层花瓣被外层包住, 亮度天然更低, 用来补足没有自阴影的层次感
   const shade = vary.shade ?? 1
   const tintColor = new THREE.Color(tint * shade, tint * shade, tint * shade)
@@ -217,11 +228,15 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
       uvs[uptr] = i / uSeg
       uvs[uptr + 1] = v
 
-      // 颜色: 花喉 (基部) → 瓣身 → 瓣尖。渐变范围放宽到 0.45~1.0,
-      // 真实花瓣从瓣根到瓣缘有明显色阶, 只在最尖端变色会像贴上去的
-      c.copy(baseC).lerp(tipC, smoothstep(0.72, 1.0, v))
+      // 颜色: 花喉 (基部) → 瓣身 → 瓣尖。
+      // 0.72 以下不动: 试过放宽到 0.45 会把牡丹整朵压成灰紫, 渐变只能停在瓣尖这一段
+      c.copy(baseC).lerp(tipC, smoothstep(0.68, 1.0, v) * 0.9)
       c.lerp(throatC, (1 - smoothstep(0.0, 0.32, v)) * 0.9)
       c.multiply(tintColor)
+      // 逐瓣色相漂移: 真实花瓣每片的色相都有细微差别 (有的偏玫红, 有的偏朱红),
+      // 全朵共用一个色相+只改明度, 出来就是"同一卷红纸剪的"。
+      // 幅度控制在 ±0.012 圈 (≈±4°), 再大就成杂色了。
+      if (hueShift) c.offsetHSL(hueShift * 0.012, hueShift * 0.03, 0)
       colors[o] = c.r
       colors[o + 1] = c.g
       colors[o + 2] = c.b
@@ -329,6 +344,8 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
   geo.setAttribute('uv', new THREE.BufferAttribute(uvsOut, 2))
   geo.setAttribute('color', new THREE.BufferAttribute(colorsOut, 3))
   geo.setAttribute('aPetal', new THREE.BufferAttribute(petalOut, 3))
+  // 光追遮蔽: 默认全亮 (=1), 由 flowerBuilder 在构建后烘进真实值
+  geo.setAttribute('aAO', new THREE.BufferAttribute(new Float32Array(positions.length / 3).fill(1), 1))
   geo.setIndex(new THREE.BufferAttribute(outIdx, 1))
   geo.computeVertexNormals()
   geo.computeBoundingSphere()
