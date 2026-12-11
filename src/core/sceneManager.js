@@ -12,6 +12,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { buildFlower } from './flowerBuilder.js'
 import { createMaterials } from './materials.js'
 import { WindSolver } from './windSolver.js'
+import { createPetalFall } from './petalFall.js'
 import { resolveSegments } from './params.js'
 
 const THEMES = {
@@ -48,6 +49,15 @@ export class FlowerScene {
     this.renderer.toneMappingExposure = 1.0
     this.renderer.shadowMap.enabled = q ? q.get('shadow') !== '0' : true
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    // 着色器编译失败时必须把 GLSL 日志吐到控制台, 否则只剩一句 "program not valid"
+    this.renderer.debug.onShaderError = (gl, program, vs, fs) => {
+      const log = [
+        gl.getProgramInfoLog(program),
+        gl.getShaderInfoLog(vs),
+        gl.getShaderInfoLog(fs),
+      ].filter(Boolean).join('\n')
+      console.log('[shader-error]', log)
+    }
     this.renderer.domElement.style.display = 'block'
     this.renderer.domElement.style.width = '100%'
     this.renderer.domElement.style.height = '100%'
@@ -66,6 +76,17 @@ export class FlowerScene {
     this._setupLights()
     this._setupGround()
     this._setupShadowPass()
+    this._setupBloom()
+
+    // 落瓣: 一片 InstancedMesh 管所有掉下来的花瓣
+    this.petalFall = createPetalFall()
+    this.scene.add(this.petalFall.mesh)
+    // 开合动画状态: amt 是当前实际弧度, 目标值由参数/循环算出来再平滑过去,
+    // 直接跳变会像被"啪"一下捏住, 花不会那样动
+    this.openAmt = 0
+    this.openPhase = 0
+    this._shadowOpen = 0
+    this._shadowTimer = 0
 
     this.materials = createMaterials({
       material: {
@@ -354,6 +375,206 @@ export class FlowerScene {
   }
 
   /* ----------------------------- 重建 ----------------------------- */
+  /* ----------------------------- 泛光 ----------------------------- */
+  /**
+   * 泛光 (bloom): 只有亮度超过阈值的像素才会溢出光晕 —— 也就是自发光与高光的"尾迹"。
+   * 关键坑: 花瓣着色器里已经做完了 tonemapping + colorspace 编码, 输出的是 sRGB 数值。
+   * 如果 EffectComposer 用默认的线性 RT, 材质会按线性再输出一遍 (深色/爆色), 所以这里
+   * 显式把 RT 的 colorSpace 设为 sRGB, 让整条链路保持"已经是最终像素值", 泛光只做加法。
+   */
+  _setupBloom() {
+    const w = Math.max(1, Math.floor(this.host.clientWidth || 300))
+    const h = Math.max(1, Math.floor(this.host.clientHeight || 150))
+    const bw = Math.max(1, w >> 2)
+    const bh = Math.max(1, h >> 2)
+
+    // 关键: three 在渲染到 RT 时会关掉内建 tone mapping (只在画布上做), 所以 RT 里
+    // 必须是"未映射的线性 HDR" —— 用半浮点存, 才能在合成 pass 里统一做 tone mapping。
+    // 之前用 8 位 RT + 在合成里补编码, 高光被截断/地面直接烧成纯白, 整图发雾就是这么来的。
+    this.rtScene = new THREE.WebGLRenderTarget(w, h, {
+      type: THREE.HalfFloatType,
+      colorSpace: THREE.NoColorSpace,
+    })
+    // 亮部/模糊都在 1/4 分辨率上做 —— 泛光本来就是低频的, 省 16 倍填充率。
+    // 同样用半浮点, 否则高过 1.0 的亮部在中间缓冲里就被削平了
+    const small = { type: THREE.UnsignedByteType, colorSpace: THREE.NoColorSpace, depthBuffer: false, stencilBuffer: false }
+    this.rtBright = new THREE.WebGLRenderTarget(bw, bh, small)
+    this.rtBlurA = new THREE.WebGLRenderTarget(bw, bh, small)
+    this.rtBlurB = new THREE.WebGLRenderTarget(bw, bh, small)
+
+    this.quadScene = new THREE.Scene()
+    this.quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), null)
+    this.quad.frustumCulled = false
+    this.quadScene.add(this.quad)
+
+    const VS = /* glsl */ `
+      varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`
+
+    // tone mapping + sRGB 编码: 亮部判定和最终上屏必须用同一套, 否则"看着不亮"的地方也会泛光。
+    // three 的 NeutralToneMapping 等价实现 (RT 里 three 不做 tone mapping, 必须自己补)
+    const TONEMAP = /* glsl */ `
+      vec3 tonemapNeutral(vec3 col) {
+        float sc = 0.76;
+        float desat = 0.15;
+        float mn = min(col.r, min(col.g, col.b));
+        float off = mn < 0.08 ? mn - 6.25 * mn * mn : 0.04;
+        col = col - vec3(off);
+        float peak = max(col.r, max(col.g, col.b));
+        float d = 1.0 - sc;
+        float np = 1.0 - d * d / (max(peak, sc) + d - sc);
+        vec3 comp = col * (np / max(peak, 0.0001));
+        float g = 1.0 - 1.0 / (desat * abs(peak - np) + 1.0);
+        return (peak < sc) ? col : mix(comp, vec3(np), g);
+      }
+      vec3 srgbOETF(vec3 c) {
+        c = clamp(c, 0.0, 1.0);
+        return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+      }`
+
+    // 1) 亮部提取: 先把 HDR 按最终显示效果压缩一遍, 再按"显示出来接近纯白"切亮部
+    this.brightMat = new THREE.ShaderMaterial({
+      uniforms: { tDiffuse: { value: null }, uThreshold: { value: 0.99 } },
+      vertexShader: VS,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform float uThreshold;
+        varying vec2 vUv;
+        ${TONEMAP}
+        void main() {
+          // 输入是未映射的线性 HDR。阈值比较的是"映射之后"的亮度, 所以被光照烧亮的地面
+          // 不会被误判成发光体; 自发光把像素顶到 1.0 才会溢光
+          vec3 c = texture2D(tDiffuse, vUv).rgb;
+          vec3 d = srgbOETF(tonemapNeutral(c));
+          float lum = dot(d, vec3(0.2126, 0.7152, 0.0722));
+          float w = smoothstep(uThreshold, 1.0, lum);
+          gl_FragColor = vec4(c * w * 0.25, 1.0);
+        }`,
+      depthTest: false, depthWrite: false,
+    })
+    // 2) 可分离高斯 (5 抽样近似 9 tap)
+    this.blurMat = new THREE.ShaderMaterial({
+      uniforms: { tDiffuse: { value: null }, uDir: { value: new THREE.Vector2() } },
+      vertexShader: VS,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform vec2 uDir;
+        varying vec2 vUv;
+        void main() {
+          vec3 s = texture2D(tDiffuse, vUv).rgb * 0.2270;
+          s += (texture2D(tDiffuse, vUv + uDir * 1.3846).rgb + texture2D(tDiffuse, vUv - uDir * 1.3846).rgb) * 0.3162;
+          s += (texture2D(tDiffuse, vUv + uDir * 3.2308).rgb + texture2D(tDiffuse, vUv - uDir * 3.2308).rgb) * 0.0703;
+          gl_FragColor = vec4(s, 1.0);
+        }`,
+      depthTest: false, depthWrite: false,
+    })
+    // 3) 合成: 线性场景(带 alpha) + 渐变背景 + 光晕 → 一次 sRGB 编码输出到屏幕
+    this.compMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null }, tBloom: { value: null }, tBg: { value: null },
+        uStrength: { value: 1.0 }, uMode: { value: 0 },
+      },
+      vertexShader: VS,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform sampler2D tBloom;
+        uniform sampler2D tBg;
+        uniform float uStrength;
+        uniform float uMode;
+        varying vec2 vUv;
+        ${TONEMAP}
+        void main() {
+          // RT 里是线性 HDR; 先把渐变背景按 alpha 补上, 再统一 tone mapping + 编码
+          vec4 src = texture2D(tDiffuse, vUv);
+          vec3 bg = texture2D(tBg, vUv).rgb;
+          vec3 hdr = src.rgb + bg * (1.0 - src.a);
+          vec3 glow = texture2D(tBloom, vUv).rgb * 4.0;
+          if (uMode > 0.5) {
+            if (uMode < 1.5) { gl_FragColor = vec4(hdr, 1.0); return; }
+            if (uMode < 2.5) { gl_FragColor = vec4(srgbOETF(tonemapNeutral(hdr)), 1.0); return; }
+            if (uMode < 3.5) { gl_FragColor = vec4(glow, 1.0); return; }
+            if (uMode < 4.5) { gl_FragColor = vec4(srgbOETF(bg), 1.0); return; }
+            gl_FragColor = vec4(vec3(src.a), 1.0); return;
+          }
+          vec3 col = tonemapNeutral(hdr);
+          // 光晕在 tone mapping 之后相加: 视觉上就是"溢出来的光", 不会把花瓣本身糊白
+          col = clamp(col + glow * uStrength * 0.5, 0.0, 1.0);
+          gl_FragColor = vec4(srgbOETF(col), 1.0);
+        }`,
+      depthTest: false, depthWrite: false,
+    })
+
+    this.bloomOn = false
+    // 只要泛光缓冲建好了就走合成链路 —— 现在 tone mapping 也在合成 pass 里做,
+    // 直接渲染反而会和泛光开着的画面亮度不一致
+    this.composerOn = !!this.rtScene
+    // 调试: ?bloommode=1..5 单独看各层
+    const bm = typeof location !== 'undefined'
+      ? parseFloat(new URLSearchParams(location.search).get('bloommode') || '0')
+      : 0
+    if (bm) this.compMat.uniforms.uMode.value = bm
+  }
+
+  setBloom(on, strength, threshold) {
+    if (strength != null) this.bloomStrength = strength
+    if (threshold != null) {
+      this.bloomThreshold = threshold
+      if (this.brightMat) this.brightMat.uniforms.uThreshold.value = threshold
+    }
+    // 光晕开关只影响"加不加那层光"; 画面始终走合成链路
+    this.bloomGlow = !!on && (this.bloomStrength ?? 0) > 0.001
+  }
+
+  /** 泛光: 场景 → 亮部提取 → 横向模糊 → 纵向模糊 → 合成上屏 */
+  _renderBloom() {
+    const r = this.renderer
+    const bw = this.rtBright.width
+    const bh = this.rtBright.height
+
+    r.setRenderTarget(this.rtScene)
+    // 透明清屏: 背景不画进 RT, 合成时再用渐变背景按 alpha 补回来
+    r.setClearColor(0x000000, 0)
+    r.clear()
+    // 背景贴图在 RT 里会被渲成纯白 (软件光栅化下 background 全屏 quad 采样失效),
+    // 所以 RT 里不画背景, 背景改为在合成 pass 里按屏幕 UV 直接采样渐变纹理补上
+    const bgRef = this.scene.background
+    this.scene.background = null
+    r.render(this.scene, this.camera)
+    this.scene.background = bgRef
+    r.setClearColor(0x000000, 1)
+
+    this.quad.material = this.brightMat
+    this.brightMat.uniforms.tDiffuse.value = this.rtScene.texture
+    r.setRenderTarget(this.rtBright)
+    r.render(this.quadScene, this.quadCam)
+
+    // 两轮"横 → 纵", 第二轮半径翻倍, 只用一个 1/4 分辨率的缓冲也能拉出大范围的软光晕
+    let src = this.rtBright
+    for (let i = 0; i < 2; i++) {
+      const rad = i === 0 ? 1.0 : 2.2
+      this.quad.material = this.blurMat
+      this.blurMat.uniforms.tDiffuse.value = src.texture
+      this.blurMat.uniforms.uDir.value.set(rad / bw, 0)
+      r.setRenderTarget(this.rtBlurA)
+      r.render(this.quadScene, this.quadCam)
+
+      this.blurMat.uniforms.tDiffuse.value = this.rtBlurA.texture
+      this.blurMat.uniforms.uDir.value.set(0, rad / bh)
+      r.setRenderTarget(this.rtBlurB)
+      r.render(this.quadScene, this.quadCam)
+      src = this.rtBlurB
+    }
+
+    this.quad.material = this.compMat
+    this.compMat.uniforms.tDiffuse.value = this.rtScene.texture
+    this.compMat.uniforms.tBg.value = this.bgTexture || null
+    this.compMat.uniforms.tBloom.value = this.rtBlurB.texture
+    this.compMat.uniforms.uStrength.value = this.bloomGlow ? this.bloomStrength : 0
+    r.setRenderTarget(null)
+    r.render(this.quadScene, this.quadCam)
+  }
+
   rebuild(params, { frame = false, head = false } = {}) {
     this.params = params
     if (this.flower) {
@@ -370,6 +591,7 @@ export class FlowerScene {
     this.setShadow(params.quality.shadow)
     if (this.theme !== params.quality.background) this.setBackground(params.quality.background)
     this.controls.autoRotate = !!params.quality.autoRotate
+    this.setBloom(params.quality.bloom, params.quality.bloomStrength, params.quality.bloomThreshold)
 
     const seg = resolveSegments(params)
     const built = buildFlower(params, this.materials, seg)
@@ -377,6 +599,19 @@ export class FlowerScene {
     this.buildStats = built.stats
     this.scene.add(this.flower)
     this.updateShadowMap()
+
+    // 落瓣用的花头信息 + 配色: 生成时取一次, 而不是每帧遍历场景
+    const headObj = this.flower.getObjectByName('FlowerHead') || this.flower
+    this.flower.updateWorldMatrix(true, true)
+    const hbox = new THREE.Box3().setFromObject(headObj)
+    const hsph = hbox.isEmpty() ? null : hbox.getBoundingSphere(new THREE.Sphere())
+    this.headInfo = hsph
+      ? { center: hsph.center.clone(), radius: Math.max(0.12, hsph.radius) }
+      : { center: new THREE.Vector3(0, 1, 0), radius: 0.3 }
+    this.petalFall.setColors(
+      params.material?.baseColor || '#c4245a',
+      params.material?.tipColor || '#ffd7e2',
+    )
 
     if (frame) this.frame(head ? 'head' : 'all', false)
     this._emitStats()
@@ -395,6 +630,10 @@ export class FlowerScene {
   /* ----------------------------- 取景 ----------------------------- */
   frame(mode = 'all', animate = true) {
     if (!this.flower) return
+    // 取景依赖 matrixWorld。刚 build 完就取景时矩阵还没被渲染循环更新过,
+    // 子节点 (花头/花瓣层) 的 matrixWorld 还是单位阵 —— 包围盒会算到原点,
+    // 半径缩到极小, 相机就钻到花茎里, 画面全黑。先强制更新一次。
+    this.flower.updateWorldMatrix(true, true)
     const box = new THREE.Box3()
     if (mode === 'head') {
       const head = this.flower.getObjectByName('FlowerHead')
@@ -548,7 +787,10 @@ export class FlowerScene {
       })
     }
 
-    this.renderer.render(this.scene, this.camera)
+    this._updateAnim(dt, w, deg)
+
+    if (this.composerOn) this._renderBloom()
+    else this.renderer.render(this.scene, this.camera)
 
     this.frameCount++
     const now = performance.now()
@@ -560,12 +802,75 @@ export class FlowerScene {
     }
   }
 
+  /**
+   * 每帧动画: 花瓣开合 + 落瓣。
+   * 开合的"目标角"由循环或手动滑条算出来, 再指数平滑过去 —— 参数突变也不会跳帧。
+   * 花瓣的开合是在顶点着色器里做的, 所以静态阴影图会跟不上; 只在开合量明显变化时
+   * 以 ~7Hz 重烘一次阴影, 兼顾正确性与帧率。
+   */
+  _updateAnim(dt, wind, windDeg) {
+    const a = this.params?.anim || {}
+    const maxDeg = a.openAmount ?? 26
+    let targetDeg = 0
+    if (a.openPlay) {
+      this.openPhase += dt / Math.max(0.8, a.openPeriod ?? 6.5)
+      // 0 → 1 → 0 的呼吸曲线, 停在"张开"那一端的时间更长 (cos 的慢端)
+      targetDeg = (0.5 - 0.5 * Math.cos(this.openPhase * Math.PI * 2)) * maxDeg
+    } else {
+      targetDeg = ((a.openManual ?? 0) / 100) * maxDeg
+    }
+    const target = THREE.MathUtils.degToRad(targetDeg)
+    // 12/s 的收敛速度 ≈ 0.1 秒到 63%, 手感上"跟着手走"但不抖
+    this.openAmt += (target - this.openAmt) * Math.min(1, dt * 12)
+    if (Math.abs(this.openAmt) < 1e-4) this.openAmt = 0
+    this.materials.setOpen(this.openAmt)
+
+    // 开合变了才需要重烘阴影 (顶点着色器的变形, 深度图不知道)
+    this._shadowTimer += dt
+    if (Math.abs(this.openAmt - this._shadowOpen) > 0.02 && this._shadowTimer > 0.14) {
+      this._shadowOpen = this.openAmt
+      this._shadowTimer = 0
+      this.updateShadowMap()
+    }
+
+    // 落瓣
+    const fall = this.petalFall
+    if (!fall) return
+    const head = this.headInfo
+    if (a.fall && head) {
+      const outward = new THREE.Vector3(Math.sin(windDeg), 0, Math.cos(windDeg))
+      fall.emit(
+        dt,
+        a.fallRate ?? 4,
+        head.center,
+        head.radius * 0.5,
+        outward,
+        a.fallLife ?? 7,
+      )
+    }
+    const windVec = new THREE.Vector3(Math.sin(windDeg), 0, Math.cos(windDeg))
+    fall.update(dt, {
+      windVec,
+      windSpeed: (wind?.strength ?? 0) * (a.fallWind ?? 1),
+      groundY: 0.012,
+      gravity: 1.9,
+    })
+  }
+
   resize() {
     const w = this.host.clientWidth || 1
     const h = this.host.clientHeight || 1
     this.renderer.setSize(w, h, false)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
+    if (this.rtScene) {
+      this.rtScene.setSize(w, h)
+      const bw = Math.max(1, Math.floor(w) >> 2)
+      const bh = Math.max(1, Math.floor(h) >> 2)
+      this.rtBright.setSize(bw, bh)
+      this.rtBlurA.setSize(bw, bh)
+      this.rtBlurB.setSize(bw, bh)
+    }
   }
 
   dispose() {
@@ -578,6 +883,9 @@ export class FlowerScene {
       })
     }
     this.materials.dispose()
+    for (const rt of [this.rtScene, this.rtBright, this.rtBlurA, this.rtBlurB]) if (rt) rt.dispose()
+    for (const m of [this.brightMat, this.blurMat, this.compMat]) if (m) m.dispose()
+    if (this.quad) this.quad.geometry.dispose()
     if (this.shadowRT) this.shadowRT.dispose()
     if (this.shadowDepthMat) this.shadowDepthMat.dispose()
     if (this.bgTexture) this.bgTexture.dispose()

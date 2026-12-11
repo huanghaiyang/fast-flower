@@ -129,6 +129,15 @@ watch(() => state.params.quality.ground, (v) => scene?.setGroundVisible(v))
 watch(() => state.params.quality.shadow, (v) => scene?.setShadow(v))
 watch(() => state.params.quality.background, (v) => scene?.setBackground(v))
 watch(() => state.params.quality.autoRotate, (v) => { if (scene) scene.controls.autoRotate = !!v })
+// 泛光三项只改后期参数, 不重建几何
+watch(() => [state.params.quality.bloom, state.params.quality.bloomStrength, state.params.quality.bloomThreshold],
+  ([on, s, th]) => scene?.setBloom(on, s, th))
+// 自发光改的是 uniform (花瓣) + 标准材质 emissive (花心), 直接重走进材质更新即可
+watch(() => [state.params.material.emissive, state.params.material.emissiveColor, state.params.material.emissiveMode,
+  state.params.material.centerGlow], () => {
+  if (!scene) return
+  scene.materials.update(state.params)
+})
 
 onBeforeUnmount(() => {
   disposed = true

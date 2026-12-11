@@ -13,7 +13,7 @@ const params = createParams()
 applyPresetToParams(params, PRESETS.rose)
 const built = buildFlower(params, mats, resolveSegments(params))
 let petals = null
-built.group.traverse(o => { if (o.isMesh && o.name === 'Petals') petals = o })
+built.group.traverse(o => { if (o.isMesh && o.name.startsWith('Petals')) petals = o })
 const geo = petals.geometry
 geo.computeBoundingBox()
 const box = geo.boundingBox

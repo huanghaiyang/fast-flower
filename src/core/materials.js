@@ -87,6 +87,8 @@ uniform float uWindSpeed;
 uniform float uJellyAmt;
 uniform float uCloth;
 uniform float uClothPhase;
+uniform float uOpenAmt;   // 开合: 弧度, 正 = 收拢成花苞, 0 = 自然姿态
+uniform float uOpenHinge; // 铰链半径系数 (0..1), 决定花瓣从"多靠内"的地方开始翻转
 uniform float uBaseY;
 uniform float uTopY;
 `
@@ -137,6 +139,7 @@ uniform float uShadowOffset;
 
 attribute vec3 aPetal;
 attribute float aAO;
+attribute float aOpenW;
 
 ${WIND_DECL}
 ${WIND_FN}
@@ -147,7 +150,27 @@ void main() {
   vPetal = aPetal;
   vAO = aAO;
 
-  vec4 world = modelMatrix * vec4(position, 1.0);
+  // 开合: 绕"每片花瓣自己的切向铰链"在 (径向, 竖直) 平面里旋转。
+  // 铰链取在当前顶点半径的 uOpenHinge 倍处 —— 不用全局锚点, 十种花型的
+  // 花托位置各不相同也能一键复用; 收拢时瓣尖向内上抬, 张开时向外下垂。
+  vec3 pos = position;
+  if (abs(uOpenAmt) > 0.0005) {
+    vec2 xz = pos.xz;
+    float r = length(xz);
+    vec2 rd = r > 1e-4 ? xz / r : vec2(1.0, 0.0);
+    float hinge = r * uOpenHinge;
+    float dr = r - hinge;
+    float ang = uOpenAmt * max(aOpenW, 0.0);
+    float ca = cos(ang);
+    float sa = sin(ang);
+    float nr = hinge + dr * ca;
+    pos = vec3(rd.x * nr, pos.y + dr * sa, rd.y * nr);
+  }
+
+  vec4 world = modelMatrix * vec4(pos, 1.0);
+  // 阴影贴图是构建时用"未变形"姿态烘的静态图。所以采样必须回到未变形的位置,
+  // 否则风一吹花瓣自己移动, 而深度图还留在原地 —— 阴影会像贴纸一样在表面滑动。
+  vec3 worldRest = world.xyz;
   // 环境风: 与花茎/花盘/籽粒共用同一场位移, 部件之间不会脱开
   world.xyz = windDeform(world.xyz);
   // 布料: 花瓣自由端二次飘动。相位按 aPetal.x 逐瓣错开, 否则几十片瓣会齐步走;
@@ -170,7 +193,7 @@ void main() {
   // 自阴影采样点沿"指向光源"方向整体推移: 花瓣是 0.0085 厚的双层薄壳,
   // 单靠在深度上加 bias 修不好 —— 前后两层壳体互相遮挡, 整朵花会被均匀压灰。
   // 沿光线方向投影到壳体外面再比较深度, 是薄片/毛发类几何的标准做法。
-  vShadowCoord = uShadowMatrix * vec4(world.xyz + normalize(uKeyDir) * uShadowOffset, 1.0);
+  vShadowCoord = uShadowMatrix * vec4(worldRest + normalize(uKeyDir) * uShadowOffset, 1.0);
   gl_Position = projectionMatrix * viewMatrix * world;
 }
 `
@@ -181,6 +204,7 @@ precision highp float;
 
 uniform vec3 uKeyDir;
 uniform vec3 uKeyColor;
+uniform float uAlpha;
 uniform vec3 uFillDir;
 uniform vec3 uFillColor;
 uniform vec3 uSkyColor;
@@ -193,6 +217,8 @@ uniform float uTranslucency;
 uniform float uSheen;
 uniform float uRoughness;
 uniform float uEmissive;
+uniform vec3 uEmissiveColor;
+uniform float uEmissiveMode;
 uniform float uPetalVar;
 uniform float uTerm;
 uniform float uThickAmt;
@@ -323,9 +349,13 @@ void main() {
   float fill = clamp(dot(N, normalize(uFillDir)) * 0.5 + 0.5, 0.0, 1.0);
 
   // 花瓣间的互相遮挡 (自阴影贴图)
-  float sh = sampleShadow(N);
+  // 半透明时遮挡要按透过率打折: 阴影贴图里花瓣始终是"全黑实体" (深度 pass 不看 alpha),
+  // 但一片 50% 透光的花瓣只能挡掉一半的光。严格说该按遮挡者的 alpha 算, 这里用
+  // 接收者的 uAlpha 近似 —— 同一朵花的瓣透光率本来就接近。
+  float sh = mix(1.0, sampleShadow(N), uAlpha);
   // 光追遮蔽: 天光被花瓣自己挡掉多少 (逐顶点烘的, 与光源方向无关)
-  float ao = pow(rtAO(), 1.15);
+  // 同理, 半透明的瓣挡不住那么多天光 —— 否则一开半透明, 花心还是会像被盖了盖子一样死黑
+  float ao = mix(1.0, pow(rtAO(), 1.15), mix(0.6, 1.0, uAlpha));
 
   // 半球环境 + 主光 (wrap diffuse 让花瓣背光面不死黑)
   // 半球环境压下来、主光提上去: 环境光一旦过强, 弯曲的花瓣就会被照成一块平板,
@@ -340,7 +370,7 @@ void main() {
 
   // 透光: 逆光时瓣尖最亮 —— 这是薄花瓣的灵魂; 被遮挡的部分也靠它保住颜色, 不至于发黑
   float back = pow(clamp(dot(-N, L) * 0.5 + 0.5, 0.0, 1.0), 2.6);
-  vec3 trans = mix(albedo, uTransColor, 0.38);
+  vec3 trans = mix(albedo, uTransColor, 0.22);
   col += trans * uKeyColor * back * uTranslucency * 0.55;
   col += trans * uKeyColor * edgeTint * 0.22;
   col *= mix(1.0, 0.9, edgeTint * 0.75);
@@ -349,23 +379,28 @@ void main() {
   col += trans * uKeyColor * thin * uTranslucency * 0.22;
 
   // 边缘绒光 (sheen) + 菲涅尔轮廓
+  // 半透明时逐瓣的加性高光是会"叠"的: 7 层瓣各加一点绒光/菲涅尔, 叠起来就是一层白雾
+  // —— 这也是"一开半透明就变塑料"的直接原因。加性项按透光率整体打折。
+  float addScale = mix(0.6, 1.0, uAlpha);
   float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.5);
   float sheen = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0) * uSheen;
-  col += mix(uRimColor, albedo, 0.45) * fres * 0.08 + albedo * sheen * 0.12;
+  col += (mix(uRimColor, albedo, 0.45) * fres * 0.08 + albedo * sheen * 0.12) * addScale;
 
   // 角质层反射: 花瓣表面有一层蜡质, 掠射角会映出一条随曲面流动的天光 ——
   // 缺了它, 无论几何多细, 看起来都是"上色的黏土"。用半球环境做廉价 IBL 近似。
   vec3 R = reflect(-V, N);
-  float envF = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.4);
+  // 指数 2.4 → 3.2: 原来那条"掠射亮带"太宽, 整片瓣都蒙着一层柔光, 读起来像充气塑料;
+  // 收窄以后只在真正的轮廓弧面上留一条随曲面流动的亮线。
+  float envF = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.2);
   vec3 envSpec = mix(uGroundColor * 0.75, uSkyColor * 1.5, smoothstep(-0.4, 0.7, R.y));
   // 反射光也要带一点自身颜色, 否则白瓣会被天光染成灰蓝 —— 这是"白百合看起来像塑料纸"的元凶
   envSpec = mix(envSpec, envSpec * (0.4 + albedo * 1.25), 0.55);
-  col += envSpec * envF * (0.09 + uSheen * 0.24);
+  col += envSpec * envF * (0.07 + uSheen * 0.24) * addScale;
 
   // 高光: 用 GGX 的近似幂次, 粗糙度越低越尖
   float specPow = mix(8.0, 64.0, 1.0 - uRoughness);
   float spec = pow(max(dot(N, H), 0.0), specPow);
-  col += uKeyColor * spec * (0.012 + uSheen * 0.062) * mix(0.1, 1.0, sh);
+  col += uKeyColor * spec * (0.012 + uSheen * 0.062) * mix(0.1, 1.0, sh) * addScale;
 
   // 壳体边缘: 圆角处在掠射角上更亮一点, 让"厚度"看得见
   float rimRoll = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.0);
@@ -399,7 +434,11 @@ void main() {
   float vein = veinMask(vUv);
   col = mix(col, col * vec3(0.94, 0.86, 0.9), vein * uVeinStrength * 0.45);
 
-  col += albedo * uEmissive * 0.7;
+  // 自发光在 tonemap 之后相加 (见 main 末尾), 这样它能超过 1.0 —— 泛光需要这段 HDR 余量,
+// 否则被 tonemap 压到 0.99 的"自发光"永远跨不过泛光阈值。
+  float eMask = 1.0;
+  if (uEmissiveMode > 1.5) eMask = 1.0 - smoothstep(0.0, 0.55, vUv.y);
+  else if (uEmissiveMode > 0.5) eMask = smoothstep(0.3, 1.0, vUv.y);
 
   // 高亮补偿: 浅色花瓣被主光推到接近白色会失去饱和。
   // 原来直接乘 0.7 是"整体压曝光", 白花/浅粉会被压成灰扑扑的一团 —— 改成轻微压暗 + 补回饱和。
@@ -409,8 +448,20 @@ void main() {
   col = mix(col, mix(vec3(colLum), col, 1.12), smoothstep(0.45, 1.0, albedoLum) * 0.55);
 
   if (uTerm < 0.5) col *= 1.0;
-  gl_FragColor = vec4(col, 1.0);
+  // 半透明: 瓣缘是整片花瓣最薄的地方, 比瓣身更透 —— 所以 alpha 不是常数, 而是随边缘下降。
+  // 但降得太狠会把整朵花"洗平": 前排瓣和后瓣混色, 花心那团本来该有的暗部被背景光提亮,
+  // 层次全丢 (实测 0.72 的边缘透过率让玫瑰从"深杯"变成"扁花")。瓣身保持接近不透明,
+  // 只在真正薄的边缘/瓣尖让一点光过来, 才既有透光感又留住体积。
+  float thinEdge = mix(1.0, 0.88, edgeTint) * mix(1.0, 0.95, smoothstep(0.72, 1.0, vUv.y));
+  float aOut = uAlpha * thinEdge;
+  gl_FragColor = vec4(col, aOut);
   #include <tonemapping_fragment>
+  // 自发光: tonemap 之后再相加, 允许超过 1.0。它不吃阴影/遮蔽, 所以暗场里也亮;
+  // 超过 1 的部分交给泛光 pass 溢出成光晕, 不接泛光时由颜色空间编码钳到白色。
+  // 自发光: 场景在 RT 里渲染, three 不会替材质做 tone mapping, 所以这里加的是"线性 HDR"。
+  // 乘 4.0 的增益让面板上的 0~2 真正能顶出高光 (1.0 左右才到纯白), 否则自发光会被
+  // 合成阶段的 tone mapping 压成灰粉色, 泛光阈值永远切不到它。
+  gl_FragColor.rgb += uEmissiveColor * uEmissive * eMask * (0.72 + 0.28 * albedo) * 4.0;
   #include <colorspace_fragment>
 }
 `
@@ -535,7 +586,11 @@ function makeShaderMaterial(shadowDefault, windU) {
       uSheen: { value: 0.45 },
       uRoughness: { value: 0.52 },
       uEmissive: { value: 0.0 },
+      // 自发光颜色 + 分布模式: 0 = 整瓣均匀, 1 = 瓣尖为主, 2 = 瓣基为主
+      uEmissiveColor: { value: new THREE.Color(1.0, 0.45, 0.65) },
+      uEmissiveMode: { value: 0.0 },
       uPetalVar: { value: 1.0 },
+      uAlpha: { value: 1.0 },
       uThickAmt: { value: 1.0 },
       uDetail: { value: 1.0 },
       uShadowMap: { value: shadowDefault },
@@ -577,6 +632,9 @@ export function createMaterials(params) {
     uClothPhase: { value: 0 },
     uBaseY: { value: 0 },
     uTopY: { value: 2.6 },
+    // 开合动画: 弧度 (正 = 收拢), 铰链系数
+    uOpenAmt: { value: 0 },
+    uOpenHinge: { value: 0.34 },
   }
 
   const petal = makeShaderMaterial(blank, windU)
@@ -608,9 +666,23 @@ export function createMaterials(params) {
     petal.uniforms.uTranslucency.value = m.translucency
     petal.uniforms.uSheen.value = m.sheen
     petal.uniforms.uRoughness.value = m.roughness
-    petal.uniforms.uEmissive.value = m.emissive
+    petal.uniforms.uEmissive.value = m.emissive ?? 0
+    petal.uniforms.uEmissiveColor.value.setStyle(m.emissiveColor || '#ff6fa5')
+    petal.uniforms.uEmissiveMode.value = m.emissiveMode === 'tip' ? 1 : m.emissiveMode === 'base' ? 2 : 0
     petal.uniforms.uDetail.value = m.detail ?? 1.0
     petal.uniforms.uTransColor.value.setStyle(m.tipColor).lerp(new THREE.Color(1, 1, 1), 0.25)
+
+    // 半透明: 只有花瓣走 alpha 混合 (叶片/萼片是厚组织, 让它透明只会露馅)。
+    // 关键在 depthWrite —— 透明时必须关掉, 否则最前面那片花瓣写下深度后,
+    // 后面的层全被深度测试挡掉, 看起来就是"只有前排花瓣, 后面全黑"。
+    const op = m.opacity ?? 1
+    petal.uniforms.uAlpha.value = op
+    const wantTransparent = op < 0.995
+    if (petal.transparent !== wantTransparent) {
+      petal.transparent = wantTransparent
+      petal.depthWrite = !wantTransparent
+      petal.needsUpdate = true
+    }
 
     leaf.uniforms.uVeinCount.value = 5
     leaf.uniforms.uVeinStrength.value = Math.min(0.55, m.veinStrength + 0.12)
@@ -625,6 +697,14 @@ export function createMaterials(params) {
     anther.color.setStyle(m.centerColor)
     disc.color.setStyle(m.centerColor).multiplyScalar(0.35)
     pistil.color.setStyle(m.centerColor).lerp(new THREE.Color(m.stemColor), 0.4)
+    // 花心自发光: 花药/花盘/花柱头是"自己会亮"的部分 (真实花蕊反光极强, 夜里也亮)。
+    // 走标准材质的 emissive 通道, 泛光后就是花心那一团光。
+    const glow = m.centerGlow ?? 0
+    const glowCol = new THREE.Color(m.emissiveColor || '#ff6fa5')
+    for (const [mat, k] of [[anther, 1.0], [pistil, 0.85], [disc, 0.45], [filament, 0.25], [seed, 0.3]]) {
+      mat.emissive.copy(glowCol).lerp(new THREE.Color(m.centerColor), 0.45)
+      mat.emissiveIntensity = glow * k
+    }
     // 「表面细节」同时管茎/花盘/籽粒, 一个滑条控制整株的微观粗糙程度
     const d = m.detail ?? 1.0
     for (const mat of [stem, disc, seed, pistil]) {
@@ -648,6 +728,10 @@ export function createMaterials(params) {
     /** 每帧推进风场时间; 全场景共用同一批 uniform 对象, 一次写入全部生效 */
     setTime(t) {
       windU.uTime.value = t
+    },
+    /** 花瓣开合: amt 是弧度, 正 = 收拢成花苞 */
+    setOpen(amt) {
+      windU.uOpenAmt.value = amt
     },
     /** 把求解器解出的状态写进 uniform: 位移来自积分, 不来自时钟 */
     applyWind(s) {

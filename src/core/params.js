@@ -108,7 +108,14 @@ export const DEFAULT_PARAMS = {
     sheen: 0.6,
     roughness: 0.52,
     detail: 1.0,           // 表面微观细节强度 (表皮细胞 + 纵向纤维 + 色素斑), 0 = 完全光滑的数学曲面
+    // 0.92: 瓣身接近不透明保体积, 薄边缘再降到 ~0.77 —— 整片都用 0.9 会把花头混成
+    // 一团没有层次的雾 (前后瓣叠加后花心暗部被提亮, 深杯变扁花)
+    opacity: 0.92,          // 花瓣不透明度: 1 = 完全不透明 (关闭 alpha 混合), <1 = 半透明
     emissive: 0.0,
+    // 自发光: 独立于光照的一路光源, 不吃阴影/遮蔽。分布 all | tip | base
+    emissiveColor: '#ff6fa5',
+    emissiveMode: 'all',
+    centerGlow: 0.0,        // 花心自发光 (花药/花盘/柱头), 泛光后会变成一圈光
     centerColor: '#f2c14e',
     stemColor: '#3f7a3a',
     leafColor: '#356b35',
@@ -122,9 +129,15 @@ export const DEFAULT_PARAMS = {
     rayTracing: true,
     rtRays: 6,
     bloom: true,
+    bloomStrength: 1.0,    // 泛光强度: 只有超过阈值的高亮 (自发光/高光) 才会溢出
+    // 阈值比较的是"tone mapping 之后的显示亮度" (1.0 = 纯白, 米白背景约 0.94):
+    // 0.99 只会切到真正被自发光推满的像素
+    bloomThreshold: 0.99,
     autoRotate: false,
     background: 'studio',
-    wireframe: 'off',
+    // 布尔量必须是真布尔: 之前这里写成字符串 'off', 而 'off' 在 JS 里为真 —
+    // 顶栏「线框」按钮的 active 判定和 ToggleRow 的类型校验全错, 第一次点击等于没反应。
+    wireframe: false,
     ground: true,
   },
   // 环境风与四种物性: 全部在顶点着色器里算, 不占 CPU、不影响生成速度
@@ -139,6 +152,18 @@ export const DEFAULT_PARAMS = {
     stiffness: 1.0,  // 刚度: 越大回得越快越硬 (固有频率 ∝ √刚度)
     damping: 0.35,   // 阻尼比: 0.1 = 大幅过冲余震, 1.0 = 几乎不过冲
     inertia: 1.0,    // 惯性耦合: 茎干加速度传给花头果冻的比例
+  },
+
+  // 动画: 花瓣开合 (呼吸式) 与落瓣
+  anim: {
+    openPlay: false,      // 自动开合循环
+    openAmount: 26,       // 收拢幅度 (度)
+    openPeriod: 6.5,      // 一个来回的秒数
+    openManual: 0,        // 手动开合 0..100 (%), 不开自动循环时用它
+    fall: false,          // 落瓣
+    fallRate: 4,          // 每秒掉落片数
+    fallWind: 1.0,        // 落瓣受风影响 (0 = 垂直落下)
+    fallLife: 7,          // 单片存活秒数
   },
 }
 

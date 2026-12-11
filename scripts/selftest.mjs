@@ -119,7 +119,11 @@ for (const preset of PRESETS) {
     const { group, stats } = buildFlower(params, mats, seg)
     const label = `${preset.id}/${level}`
 
-    checkGeometry(group.getObjectByName('Petals')?.geometry ?? new THREE.BufferGeometry(), `${label}/petals`)
+    // 花瓣现在按层分成多个 mesh (半透明要靠层序排序), 逐个检查属性
+    const petalMeshes = []
+    group.traverse((o) => { if (o.isMesh && o.name.startsWith('Petals')) petalMeshes.push(o) })
+    check(petalMeshes.length > 0, `${label}: 没有花瓣 mesh`)
+    for (const pm of petalMeshes) checkGeometry(pm.geometry, `${label}/${pm.name}`)
     checkMerged(group, preset.id)
 
     check(stats.petals > 0, `${label}: 花瓣数为 0`)

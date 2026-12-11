@@ -18,6 +18,17 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { Rng } from './rng.js'
 import { buildPetalGeometry, buildLeafGeometry } from './petal.js'
+
+/**
+ * 给花瓣几何体挂一个"开合权重"顶点属性。
+ * 顶点着色器按它决定这片瓣收拢时转多少: 内瓣(贴花心)转得少, 外瓣摆幅最大。
+ * 属性值在整个几何体上是常数, 不做插值 —— 一片瓣必须整体刚性旋转, 否则会自我拧麻花。
+ */
+function tagOpenWeight(geo, w) {
+  const n = geo.attributes.position.count
+  const arr = new Float32Array(n).fill(w)
+  geo.setAttribute('aOpenW', new THREE.BufferAttribute(arr, 1))
+}
 import { bakePetalAO, sampleAO } from './raytrace.js'
 import { buildTaperedTube, paintGeometry, geometryStats } from './geometryUtils.js'
 
@@ -181,6 +192,7 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
         tipShift: rng.jitter(0.05),
       }
       const geo = buildPetalGeometry(petal, seg, vary, pal, { rand: rng.next(), layerT: -0.1, petalT: i / coreCount })
+      tagOpenWeight(geo, 0.55)
       const m = new THREE.Matrix4().makeTranslation(Math.sin(yaw) * r0, y0, Math.cos(yaw) * r0)
       m.multiply(new THREE.Matrix4().makeRotationY(yaw))
       m.multiply(new THREE.Matrix4().makeRotationX(corePitch - Math.PI / 2))
@@ -257,6 +269,8 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
         layerT: t,
         petalT: i / count,
       })
+      // 开合权重: 内层本来就是竖着包心的, 让它少转; 外层翻得最开, 收拢时摆幅最大
+      tagOpenWeight(geo, layers > 1 ? lerp(0.45, 1.0, t) : 1.0)
       const m = new THREE.Matrix4()
         .makeTranslation(Math.sin(yaw) * r, y, Math.cos(yaw) * r)
       m.multiply(new THREE.Matrix4().makeRotationY(yaw))
@@ -268,6 +282,7 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
         matrix: m,
         len: petal.length * vary.lengthScale,
         wid: petal.width * vary.widthScale,
+        layer: L,
       })
       petalCount++
     }
@@ -279,17 +294,46 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
   // 光追遮蔽: 先按每片花瓣的实际姿态烘出可见度, 再统一做坐标变换与合并。
   // 必须在这之前不 applyMatrix4 —— 采样是在花瓣局部坐标 (x 宽, z 长) 里做的。
   bakeAOForJobs(petalJobs, flower, opts)
+
+  // 按层分别合并, 而不是全部塞进一个 mesh —— 半透明材质要求"由内向外"绘制,
+  // 一个 mesh 内部的三角形没有顺序可言, 混色会乱成一团。分层之后 three 会按
+  // 包围球距离对透明物体排序, 层序天然就是内→外。
+  const byLayer = new Map()
   for (const j of petalJobs) {
     j.geo.applyMatrix4(j.matrix)
-    petalGeos.push(j.geo)
+    if (!byLayer.has(j.layer)) byLayer.set(j.layer, [])
+    byLayer.get(j.layer).push(j.geo)
   }
-  const petalGeo = mergeGeometries(petalGeos, false)
-  petalGeos.forEach((g) => g.dispose())
-  const petals = new THREE.Mesh(petalGeo, mats.petal)
-  petals.name = 'Petals'
-  petals.castShadow = true
-  petals.receiveShadow = false
-  head.add(petals)
+  const petalGroup = new THREE.Group()
+  petalGroup.name = 'Petals'
+  // 花心最里面的几片小瓣 (core bud): 单独一个 mesh, 最后绘制 (最靠内)
+  if (petalGeos.length) {
+    const coreGeo = mergeGeometries(petalGeos, false)
+    petalGeos.forEach((g) => g.dispose())
+    const core = new THREE.Mesh(coreGeo, mats.petal)
+    core.name = 'Petals-Core'
+    core.castShadow = true
+    core.userData.layer = -1
+    core.renderOrder = 300
+    petalGroup.add(core)
+  }
+  const layerIds = [...byLayer.keys()].sort((a, b) => a - b)
+  for (const L of layerIds) {
+    const geos = byLayer.get(L)
+    const g = mergeGeometries(geos, false)
+    geos.forEach((x) => x.dispose())
+    const mesh = new THREE.Mesh(g, mats.petal)
+    mesh.name = `Petals-L${L}`
+    mesh.castShadow = true
+    mesh.receiveShadow = false
+    mesh.userData.layer = L
+    // 半透明的绘制顺序 = 由外向内 (远的先画)。所有层 mesh 的 position 都是 0,
+    // three 按物体位置排序时它们并列, 只能靠 renderOrder 强制指定 —— 否则内层
+    // 先画, 外层再盖上去, 中间那几层就被彻底抹掉了。
+    mesh.renderOrder = 100 - L
+    petalGroup.add(mesh)
+  }
+  head.add(petalGroup)
 
   // 萼片: 花托下方一圈绿色小瓣, 向外下方翻
   const sepalCount = Math.round(opts.withCenter === false ? 3 : (opts.sepals ?? 0))

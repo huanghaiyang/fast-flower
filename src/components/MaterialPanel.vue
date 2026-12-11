@@ -10,9 +10,17 @@
     <SliderRow label="透光强度" v-model="m.translucency" :min="0" :max="1.2" :step="0.01" hint="逆光时花瓣的通透感 (次表面散射的简化)" />
     <SliderRow label="绒感" v-model="m.sheen" :min="0" :max="1.2" :step="0.01" hint="边缘绒光与高光强度; 山茶/牡丹可以调高" />
     <SliderRow label="粗糙度" v-model="m.roughness" :min="0.15" :max="0.9" :step="0.01" hint="越低高光越尖 (蜡质), 越高越哑光 (绒面)" />
-    <SliderRow label="自发光" v-model="m.emissive" :min="0" :max="0.35" :step="0.005" hint="花色的自发光补偿, 逆光场景可微调" />
+    <SliderRow label="自发光" v-model="m.emissive" :min="0" :max="2" :step="0.01"
+      hint="独立于光照的一路光源: 不吃阴影、不吃遮蔽, 暗场里也能自己亮。配合「泛光」才会溢出成光晕" />
+    <ColorRow label="自发光颜色" v-model="m.emissiveColor" hint="自发光与花心发光的颜色, 荧光效果可以取高饱和的粉/青/紫" />
+    <SelectRow label="自发光位置" v-model="m.emissiveMode" :options="emissiveModes"
+      hint="整瓣 = 均匀发光; 瓣尖 = 只有尖端亮 (灯丝); 瓣基 = 花心向内发光" />
+    <SliderRow label="花心自发光" v-model="m.centerGlow" :min="0" :max="1.5" :step="0.01"
+      hint="花药/花盘/花柱头单独发光; 泛光打开时就是花心那一团光" />
     <SliderRow label="表面细节" v-model="m.detail" :min="0" :max="2.5" :step="0.05"
       hint="表皮细胞 + 纵向纤维的微观起伏强度; 它把镜面高光打碎 —— 调到 0 就退回塑料一样的数学曲面" />
+    <SliderRow label="花瓣不透明度" v-model="m.opacity" :min="0.25" :max="1" :step="0.01"
+      hint="1 = 关闭 alpha 混合 (完全不透明); 越低越能透出后面的层与花心。花瓣按层分 mesh 绘制, 由内向外叠色, 所以不会出现乱序混色的糊块" />
   </Section>
 
   <Section title="花心 / 茎叶配色" hint="Other Colors">
@@ -35,5 +43,11 @@ const m = computed(() => state.params.material)
 const gradModes = [
   { value: 'length', label: '三段渐变 length' },
   { value: 'solid', label: '纯色 solid' },
+]
+
+const emissiveModes = [
+  { value: 'all', label: '整瓣均匀' },
+  { value: 'tip', label: '瓣尖为主' },
+  { value: 'base', label: '瓣基为主' },
 ]
 </script>

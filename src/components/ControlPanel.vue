@@ -6,6 +6,7 @@
     <CenterStemPanel />
     <MaterialPanel />
     <WindPanel />
+    <AnimPanel />
     <QualityPanel />
     <ExportPanel />
     <div class="foot-note">
@@ -22,6 +23,7 @@ import PetalPanel from './PetalPanel.vue'
 import CenterStemPanel from './CenterStemPanel.vue'
 import MaterialPanel from './MaterialPanel.vue'
 import WindPanel from './WindPanel.vue'
+  import AnimPanel from './AnimPanel.vue'
 import QualityPanel from './QualityPanel.vue'
 import ExportPanel from './ExportPanel.vue'
 </script>
