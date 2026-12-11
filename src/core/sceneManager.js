@@ -11,6 +11,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { buildFlower } from './flowerBuilder.js'
 import { createMaterials } from './materials.js'
+import { WindSolver } from './windSolver.js'
 import { resolveSegments } from './params.js'
 
 const THEMES = {
@@ -99,6 +100,9 @@ export class FlowerScene {
 
     this._animate = this._animate.bind(this)
     this.clock = new THREE.Clock()
+    this.windTime = 0
+    // 风场求解器: 弹簧-阻尼-质量二阶系统, 固定 1/120 子步积分 (见 windSolver.js)
+    this.solver = new WindSolver(1.7)
     const qs = new URLSearchParams(location.search)
     this.freezeAfter = Number(qs.get('freeze') || 0)
     this.freezeFrames = 0
@@ -527,6 +531,23 @@ export class FlowerScene {
     }
 
     this.controls.update()
+
+    // 环境风: 先解 (力 → 位移), 再把解出来的状态铺到几何上。
+    // 花瓣着色器与标准材质共用同一批 uniform 对象, 这里只写一次, 整株就在同一场里动。
+    // 标准材质要在世界空间里变形, 需要每个网格自己的模型矩阵逆。
+    this.windTime += dt
+    this.materials.setTime(this.windTime)
+    const w = this.params?.wind || {}
+    const deg = THREE.MathUtils.degToRad(w.dirDeg ?? 35)
+    this.solver.step(dt, { ...w, dirXv: Math.sin(deg), dirZv: Math.cos(deg) })
+    this.materials.applyWind(this.solver)
+    if (this.flower) {
+      this.flower.traverse((o) => {
+        const sh = o.isMesh && o.material && o.material.userData && o.material.userData.windShader
+        if (sh) this.materials.syncModelMatrix(sh, o.matrixWorld)
+      })
+    }
+
     this.renderer.render(this.scene, this.camera)
 
     this.frameCount++

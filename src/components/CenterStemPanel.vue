@@ -14,8 +14,11 @@
     <SliderRow label="花茎长度" v-model="s.length" :min="0.5" :max="3" :step="0.02" hint="从地面到花托的长度" />
     <SliderRow label="弯曲程度" v-model="s.bend" :min="0" :max="0.35" :step="0.005" hint="花茎 S 形弯曲的幅度, 按茎长比例" />
     <SliderRow label="茎粗" v-model="s.radius" :min="0.008" :max="0.08" :step="0.001" hint="花茎基部半径" />
-    <SliderRow label="叶片数量" v-model="s.leaves" :min="0" :max="6" :step="1" hint="沿花茎生长的叶片数" />
-    <SliderRow label="叶片大小" v-model="s.leafSize" :min="0.2" :max="1.3" :step="0.01" hint="叶长; 叶片复用花瓣曲面算法 (带中肋与卷曲)" />
+    <SelectRow label="花茎形态" v-model="s.style" :options="stemStyles" hint="玫瑰带刺, 向日葵与菊花茎上有硬毛; 刺/毛是独立几何体" />
+    <SliderRow label="叶片数量" v-model="s.leaves" :min="0" :max="8" :step="1" hint="沿花茎生长的叶片数" />
+    <SliderRow label="叶片大小" v-model="s.leafSize" :min="0.2" :max="1.4" :step="0.01" hint="叶长; 叶片复用花瓣曲面算法 (带中肋与卷曲)" />
+    <SelectRow label="叶片形状" v-model="s.leafShape" :options="leafShapes" hint="卵形 (玫瑰/山茶) / 披针形 (百合) / 心形 (向日葵) / 线形 (郁金香/菊花) / 针形" />
+    <SelectRow label="叶片排列" v-model="s.leafArrangement" :options="leafArrangements" hint="互生 (逐片错开) / 对生 (两两相对) / 轮生 (三片一圈)" />
     <SliderRow label="萼片数量" v-model="s.sepals" :min="0" :max="8" :step="1" hint="花托下方的一圈绿色萼片" />
     <SliderRow label="萼片大小" v-model="s.sepalsSize" :min="0.1" :max="0.9" :step="0.01" hint="萼片长度" />
     <SliderRow label="侧生花苞" v-model="s.buds" :min="0" :max="2" :step="1" hint="花茎侧面再长出 1~2 个未开放的小花苞" />
@@ -37,5 +40,25 @@ const centerTypes = [
   { value: 'disc', label: '花盘 disc' },
   { value: 'pistil', label: '雌蕊 pistil' },
   { value: 'none', label: '无花心 none' },
+]
+
+const stemStyles = [
+  { value: 'smooth', label: '光滑 smooth' },
+  { value: 'thorny', label: '带刺 thorny' },
+  { value: 'hairy', label: '硬毛 hairy' },
+]
+
+const leafShapes = [
+  { value: 'ovate', label: '卵形 ovate' },
+  { value: 'lanceolate', label: '披针形 lanceolate' },
+  { value: 'cordate', label: '心形 cordate' },
+  { value: 'linear', label: '线形 linear' },
+  { value: 'needle', label: '针形 needle' },
+]
+
+const leafArrangements = [
+  { value: 'alternate', label: '互生 alternate' },
+  { value: 'opposite', label: '对生 opposite' },
+  { value: 'whorled', label: '轮生 whorled' },
 ]
 </script>

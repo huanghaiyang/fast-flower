@@ -46,6 +46,8 @@ export const DEFAULT_PARAMS = {
     yawJitter: 0.06,       // 逐瓣方位角抖动 (弧度)
     goldenAngle: true,     // 层间按黄金角错位
     symmetry: 0,           // >0 时把每层花瓣数强制为该值 (0 = 不限制)
+    rimStart: 0.42,        // 最内层花瓣所在的相对半径; 向日葵要让开中央花盘 → 接近 1
+    tilt: 0,               // 花头整体前倾 (度); 向日葵要脸朝侧前方
   },
   petal: {
     length: 0.78,          // 花瓣长度 (世界单位, 1 ≈ 10cm)
@@ -85,20 +87,27 @@ export const DEFAULT_PARAMS = {
     length: 1.75,
     bend: 0.12,
     radius: 0.03,
+    style: 'smooth',       // smooth | thorny | hairy  — 玫瑰花茎有刺, 向日葵茎有硬毛
     leaves: 3,
     leafSize: 0.55,
+    leafShape: 'ovate',    // ovate | lanceolate | cordate | linear | needle
+    leafArrangement: 'alternate', // alternate | opposite | whorled
     sepals: 5,
     sepalsSize: 0.5,
     buds: 0,
   },
   material: {
     baseColor: '#d94a72',
+    midColor: '#ffd7e2',   // 三段渐变的中段色: 基部 → 中段 → 瓣尖
     tipColor: '#ffd7e2',
+    gradMode: 'length',    // length (三段渐变) | solid (纯基色)
+    gradPos: 0.55,         // 中段色出现的位置
     throatColor: '#8e1f43',
     veinStrength: 0.38,
     translucency: 0.8,
     sheen: 0.6,
     roughness: 0.52,
+    detail: 1.0,           // 表面微观细节强度 (表皮细胞 + 纵向纤维 + 色素斑), 0 = 完全光滑的数学曲面
     emissive: 0.0,
     centerColor: '#f2c14e',
     stemColor: '#3f7a3a',
@@ -117,6 +126,19 @@ export const DEFAULT_PARAMS = {
     background: 'studio',
     wireframe: 'off',
     ground: true,
+  },
+  // 环境风与四种物性: 全部在顶点着色器里算, 不占 CPU、不影响生成速度
+  wind: {
+    strength: 0.6,   // 风力总强度 (0 = 静止)
+    dirDeg: 35,      // 风向 (度, 绕 Y 轴)
+    gust: 0.85,      // 阵风起伏: 0 = 恒定风, 1.5 = 忽大忽小
+    soft: 1.0,       // 软体弯曲 (整株被压弯的程度)
+    jelly: 0.7,      // 果冻回弹 (花头保体积挤压)
+    cloth: 1.0,      // 布料飘动 (花瓣自由端)
+    // 求解器参数: 三个量决定"被吹弯之后怎么回来", 而不是"最终在哪"
+    stiffness: 1.0,  // 刚度: 越大回得越快越硬 (固有频率 ∝ √刚度)
+    damping: 0.35,   // 阻尼比: 0.1 = 大幅过冲余震, 1.0 = 几乎不过冲
+    inertia: 1.0,    // 惯性耦合: 茎干加速度传给花头果冻的比例
   },
 }
 

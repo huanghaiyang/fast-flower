@@ -67,7 +67,10 @@ function bakeAOForJobs(jobs, flower, opts = {}) {
 function paletteFromMaterial(m) {
   return {
     baseColor: m.baseColor,
+    midColor: m.midColor,
     tipColor: m.tipColor,
+    gradMode: m.gradMode,
+    gradPos: m.gradPos,
     throatColor: m.throatColor,
     leafColor: m.leafColor,
     leafTipColor: m.leafTipColor,
@@ -87,6 +90,62 @@ function paletteFromMaterial(m) {
  * @param {object} mats   材质集合
  * @param {object} [opts] {withCenter, petalsOnly, scale}
  */
+/**
+ * 花瓣穿模松弛
+ * ------------------------------------------------------------
+ * 花瓣都是薄壳体, 内层瓣尖刺进邻瓣, 两个曲面相交会切出一条笔直的硬边 —— 这是
+ * "程序生成"最藏不住的破绽, 和曲面精度没关系, 再细也救不回来。
+ *
+ * 做法: 把每片花瓣近似成定向盒 (半宽 × 厚 × 长), 检查内侧花瓣的中心线是否落进
+ * 外侧花瓣的盒子; 落进去就沿被侵入面的法线把外侧那片让开, 距离 = 侵入深度。
+ * 迭代几轮, 像插花时一片片把花瓣理顺。只推数组靠后的那片 —— 花由内向外开,
+ * 内层定住外围的走向。
+ */
+function relaxPetalCollisions(jobs, { iterations = 3, thickness = 0.0085, maxStep = 0.0065 } = {}) {
+  const n = jobs.length
+  if (n < 2) return 0
+  // 盒子厚度取真实厚度的 1.8 倍: 贴着表面擦过去的瓣不算穿插, 留一点容差
+  const ht = Math.max(thickness * 1.8, 0.004)
+  const samples = [0.18, 0.42, 0.66, 0.9]
+  const p = new THREE.Vector3()
+  const out = new THREE.Vector3()
+  let moved = 0
+
+  for (let it = 0; it < iterations; it++) {
+    for (const j of jobs) {
+      j.inv = new THREE.Matrix4().copy(j.matrix).invert()
+      j.nrm = new THREE.Vector3().setFromMatrixColumn(j.matrix, 1).normalize()
+      j.halfW = j.wid * 0.5
+    }
+    for (let a = 0; a < n; a++) {
+      const A = jobs[a]
+      for (let b = a + 1; b < n; b++) {
+        const B = jobs[b]
+        let depth = 0
+        let sign = 0
+        for (let k = 0; k < samples.length; k++) {
+          p.set(0, 0, A.len * samples[k]).applyMatrix4(A.matrix).applyMatrix4(B.inv)
+          if (Math.abs(p.x) > B.halfW || p.z < 0 || p.z > B.len) continue
+          if (Math.abs(p.y) >= ht) continue
+          const d = ht - Math.abs(p.y)
+          if (d > depth) {
+            depth = d
+            sign = p.y >= 0 ? -1 : 1 // 往远离侵入点的一侧让开
+          }
+        }
+        if (depth > 0) {
+          out.copy(B.nrm).multiplyScalar(sign * Math.min(depth * 0.9, maxStep))
+          B.matrix.premultiply(new THREE.Matrix4().makeTranslation(out.x, out.y, out.z))
+          B.inv.copy(B.matrix).invert()
+          B.nrm.setFromMatrixColumn(B.matrix, 1).normalize()
+          moved++
+        }
+      }
+    }
+  }
+  return moved
+}
+
 function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
   const head = new THREE.Group()
   head.name = 'FlowerHead'
@@ -158,7 +217,10 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
       const pitchJ = THREE.MathUtils.degToRad(rng.jitter(flower.pitchJitter ?? 4))
       // 同层内每片略往外推一点: 像瓦片一样层层叠压, 而不是插进邻居的身体里
       const shingle = 1 + 0.16 * (i / Math.max(1, count))
-      const r = (flower.headRadius ?? 0.1) * (0.42 + 0.72 * t) * shingle * (1 + (i % 2) * 0.03)
+      // 花瓣所在半径: rimStart 决定最内层花瓣离花心多远。
+      //   玫瑰要包住花心 (0.42), 向日葵必须让开中央花盘, 直接从盘缘长出来 (≈0.92)。
+      const rBase = flower.rimStart ?? 0.42
+      const r = (flower.headRadius ?? 0.1) * (rBase + (1.14 - rBase) * t) * shingle * (1 + (i % 2) * 0.03)
       const y = (flower.headHeight ?? 0.2) * (1 - 0.92 * t) - 0.008 + (i % 2) * 0.006 + (i / Math.max(1, count)) * 0.014
       // ★ 宽度上限: 这一圈圆周被 count 片花瓣平分, 每片最多只能占 1.12 份弧长,
       //   再宽就一定和左右邻居相交 —— 两个曲面相交会切出一条笔直的硬边, 一眼就"假"。
@@ -210,6 +272,9 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
       petalCount++
     }
   }
+
+  // 穿模松弛: 必须在烘 AO / applyMatrix4 之前做完, 因为 AO 要用最终位姿的代理四边形
+  const pushes = relaxPetalCollisions(petalJobs, { thickness: petal.thickness ?? 0.0085 })
 
   // 光追遮蔽: 先按每片花瓣的实际姿态烘出可见度, 再统一做坐标变换与合并。
   // 必须在这之前不 applyMatrix4 —— 采样是在花瓣局部坐标 (x 宽, z 长) 里做的。
@@ -265,6 +330,7 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
   }
 
   head.userData.petalCount = petalCount
+  head.userData.collisionPushes = pushes
   return head
 }
 
@@ -470,7 +536,7 @@ function buildCenter(center, flower, pal, rng, mats) {
   return g
 }
 
-/** 主花茎: S 形 + 变径 */
+/** 主花茎: S 形 + 变径 + 表面形态 (刺 / 硬毛) */
 function buildStem(stem, pal, mats, rng) {
   const L = Math.max(0.4, stem.length)
   const bend = stem.bend * L
@@ -485,26 +551,111 @@ function buildStem(stem, pal, mats, rng) {
   const mesh = new THREE.Mesh(geo, mats.stem)
   mesh.name = 'Stem'
   mesh.castShadow = true
-  return { mesh, curve: new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5), length: L }
+  const curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5)
+
+  // 茎的表面形态: 玫瑰有刺, 向日葵有一层硬毛, 这两样是"整株像不像"的关键细节
+  const style = stem.style ?? 'smooth'
+  if (style === 'thorny') {
+    const thorns = []
+    const n = Math.max(4, Math.round(8 * (L / 1.8)))
+    for (let i = 0; i < n; i++) {
+      const t = 0.12 + (i / n) * 0.7
+      const p = curve.getPointAt(clamp(t, 0.05, 0.95))
+      const a = i * 2.39996 + 0.6
+      const dir = new THREE.Vector3(Math.cos(a), 0.55 + 0.3 * rng.next(), Math.sin(a)).normalize()
+      const base = stem.radius * (1.55 - 0.75 * t) * 0.92
+      const len = Math.max(0.012, stem.radius * 1.5)
+      const g = new THREE.ConeGeometry(stem.radius * 0.42, len, 6)
+      g.translate(0, len * 0.5, 0)
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir)
+      g.applyMatrix4(new THREE.Matrix4().compose(
+        p.clone().addScaledVector(dir, base * 0.6),
+        q,
+        new THREE.Vector3(1, 1, 1),
+      ))
+      thorns.push(g)
+    }
+    const tg = mergeGeometries(thorns, false)
+    thorns.forEach((g) => g.dispose())
+    paintGeometry(tg, pal.stemColor)
+    const tm = new THREE.Mesh(tg, mats.stem)
+    tm.name = 'Thorns'
+    tm.castShadow = true
+    mesh.add(tm)
+  } else if (style === 'hairy') {
+    // 硬毛: 大量极细的短管, 全部 merge 成一个 mesh
+    const hairs = []
+    const rings = 26
+    const perRing = 16
+    for (let ri = 0; ri < rings; ri++) {
+      const t = 0.04 + (ri / rings) * 0.9
+      const p = curve.getPointAt(clamp(t, 0.02, 0.98))
+      const r = stem.radius * (1.55 - 0.75 * t)
+      for (let k = 0; k < perRing; k++) {
+        const a = (k / perRing) * TAU + ri * 0.7
+        const outward = new THREE.Vector3(Math.cos(a), 0.85, Math.sin(a)).normalize()
+        const p0 = p.clone().addScaledVector(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), r * 0.95)
+        const p1 = p0.clone().addScaledVector(outward, Math.max(0.008, r * 0.5))
+        const g = buildTaperedTube([p0, p1], (x) => 0.0012 * (1 - 0.7 * x), 3, 2)
+        hairs.push(g)
+      }
+    }
+    const hg = mergeGeometries(hairs, false)
+    hairs.forEach((g) => g.dispose())
+    paintGeometry(hg, pal.leafTipColor)
+    const hm = new THREE.Mesh(hg, mats.stem)
+    hm.name = 'Hairs'
+    mesh.add(hm)
+  }
+
+  return { mesh, curve, length: L }
+}
+
+/** 叶片形状配方: 决定长宽比、基部宽、尖端与边缘, 是"不同植物"最直接的区分 */
+function leafRecipe(shape, size) {
+  switch (shape) {
+    case 'lanceolate': // 百合 / 柳叶: 细长、两端收窄
+      return { aspect: 0.26, baseWidth: 0.42, widestAt: 0.38, tipWidth: 0.04, tipShape: 'point', arch: 0.1, cup: 0.24, droop: 0.06, notch: 0 }
+    case 'cordate': // 向日葵 / 心形: 宽、基部凹、尖端尖
+      return { aspect: 0.78, baseWidth: 0.62, widestAt: 0.3, tipWidth: 0.03, tipShape: 'point', arch: 0.16, cup: 0.1, droop: 0.16, notch: 0 }
+    case 'linear': // 菊花 / 细裂叶
+      return { aspect: 0.2, baseWidth: 0.5, widestAt: 0.45, tipWidth: 0.1, tipShape: 'point', arch: 0.22, cup: 0.3, droop: 0.1, notch: 0 }
+    case 'needle': // 松针式极细叶
+      return { aspect: 0.09, baseWidth: 0.3, widestAt: 0.35, tipWidth: 0.02, tipShape: 'point', arch: 0.3, cup: 0.1, droop: 0.04, notch: 0 }
+    case 'ovate': // 通用卵形叶 (玫瑰/牡丹/山茶)
+    default:
+      return { aspect: 0.56, baseWidth: 0.2, widestAt: 0.42, tipWidth: 0.18, tipShape: 'round', arch: 0.26, cup: 0.14, droop: 0.12, notch: 0.02 }
+  }
 }
 
 function buildLeaves(stem, stemCurve, stemLen, pal, mats, rng, seg) {
   const count = Math.max(0, Math.round(stem.leaves))
   if (!count) return null
+  const recipe = leafRecipe(stem.leafShape ?? 'ovate', stem.leafSize)
+  const arrangement = stem.leafArrangement ?? 'alternate'
   const geos = []
   for (let i = 0; i < count; i++) {
-    const t = 0.24 + (i / Math.max(1, count)) * 0.52
+    const t = 0.22 + (i / Math.max(1, count)) * 0.56
     const at = stemCurve.getPointAt(clamp(t, 0.05, 0.9))
-    const yaw = i * GOLDEN + 0.7
-    const len = stem.leafSize * (0.85 + 0.3 * rng.next())
+    // 叶序: 互生 (黄金角错位) / 对生 (每对相差 180°) / 轮生 (三片一圈)
+    let yaw
+    if (arrangement === 'opposite') yaw = Math.floor(i / 2) * GOLDEN + (i % 2) * Math.PI
+    else if (arrangement === 'whorled') yaw = Math.floor(i / 3) * GOLDEN + (i % 3) * (TAU / 3)
+    else yaw = i * GOLDEN + 0.7
+    const len = stem.leafSize * (0.85 + 0.3 * rng.next()) * (arrangement === 'whorled' ? 0.82 : 1)
     const geo = buildLeafGeometry(len, {
       seg: { uSeg: Math.max(16, seg.uSeg * 0.7), vSeg: Math.max(22, seg.vSeg * 0.6) },
-      aspect: 0.56,
+      aspect: recipe.aspect,
+      baseWidth: recipe.baseWidth,
+      widestAt: recipe.widestAt,
+      tipWidth: recipe.tipWidth,
+      tipShape: recipe.tipShape,
+      notch: recipe.notch,
       baseColor: pal.leafColor,
       tipColor: pal.leafTipColor,
-      arch: 0.26,
-      cup: 0.14,
-      droop: 0.12,
+      arch: recipe.arch,
+      cup: recipe.cup,
+      droop: recipe.droop,
       reflex: 0.04,
     })
     const pitch = THREE.MathUtils.degToRad(70 + rng.jitter(14))
@@ -616,6 +767,8 @@ export function buildFlower(params, mats, seg) {
     },
   })
   head.position.y = params.stem.length
+  // 花头整体前倾: 向日葵、郁金香这类是"脸朝侧前方"的, 笔直朝上会像塑料假花
+  if (params.flower.tilt) head.rotation.x = THREE.MathUtils.degToRad(params.flower.tilt)
   group.add(head)
 
   const stemData = buildStem(params.stem, pal, mats, rngStem)

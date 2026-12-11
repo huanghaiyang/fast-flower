@@ -116,7 +116,10 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
 
   const baseC = toColor(pal.baseColor)
   const tipC = toColor(pal.tipColor)
+  const midC = pal.midColor ? toColor(pal.midColor) : tipC.clone()
   const throatC = toColor(pal.throatColor)
+  const gradMode = pal.gradMode ?? 'length'
+  const gradPos = Math.min(0.9, Math.max(0.1, pal.gradPos ?? 0.55))
   const tint = vary.tint ?? 1
   const hueShift = vary.hueShift ?? 0
   // 逐层环境遮蔽: 内层花瓣被外层包住, 亮度天然更低, 用来补足没有自阴影的层次感
@@ -228,9 +231,16 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
       uvs[uptr] = i / uSeg
       uvs[uptr + 1] = v
 
-      // 颜色: 花喉 (基部) → 瓣身 → 瓣尖。
-      // 0.72 以下不动: 试过放宽到 0.45 会把牡丹整朵压成灰紫, 渐变只能停在瓣尖这一段
-      c.copy(baseC).lerp(tipC, smoothstep(0.68, 1.0, v) * 0.9)
+      // 颜色: 花喉 (基部) → 瓣身 → 瓣尖, 支持三段渐变。
+      //   单段 (base→tip) 出来的花像"泡了渐变色的纸", 真实花瓣的中段往往还有一层过渡色
+      //   (玫瑰: 深玫红 → 玫红 → 浅粉; 向日葵: 橙 → 金 → 亮黄)。
+      if (gradMode === 'solid') {
+        c.copy(baseC)
+      } else {
+        c.copy(baseC)
+          .lerp(midC, smoothstep(0.0, gradPos, v))
+          .lerp(tipC, smoothstep(gradPos, 1.0, v) * 0.95)
+      }
       c.lerp(throatC, (1 - smoothstep(0.0, 0.32, v)) * 0.9)
       c.multiply(tintColor)
       // 逐瓣色相漂移: 真实花瓣每片的色相都有细微差别 (有的偏玫红, 有的偏朱红),
@@ -363,9 +373,9 @@ export function buildLeafGeometry(size, opts = {}) {
     width: size * (opts.aspect ?? 0.62),
     baseWidth: opts.baseWidth ?? 0.2,
     widestAt: opts.widestAt ?? 0.3,
-    tipShape: 'point',
-    tipWidth: 0.03,
-    notch: 0,
+    tipShape: opts.tipShape ?? 'point',
+    tipWidth: opts.tipWidth ?? 0.03,
+    notch: opts.notch ?? 0,
     cup: opts.cup ?? 0.16,
     arch: opts.arch ?? 0.24,
     droop: opts.droop ?? 0.1,
