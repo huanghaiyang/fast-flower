@@ -13,7 +13,7 @@ export const PRESETS = [
     name: '玫瑰',
     emoji: '🌹',
     desc: '层叠螺旋, 边缘外翻, 带刺花茎',
-    flower: { open: 0.85, size: 1.0, layers: 7, petalsPerLayer: 6, layerGrowth: 0.45, goldenAngle: true, headRadius: 0.098, headHeight: 0.34, pitchInner: 2, pitchOuter: 48, scaleInner: 0.55, scaleOuter: 0.78, coreBud: 3, sizeVar: 0.075, pitchJitter: 7.5, rollJitter: 0.22, yawJitter: 0.09, tilt: 0 },
+    flower: { open: 0.85, size: 1.0, layers: 7, petalsPerLayer: 6, layerGrowth: 0.45, goldenAngle: true, headRadius: 0.098, headHeight: 0.34, pitchInner: 2, pitchOuter: 48, widthCap: 3.6, scaleInner: 0.55, scaleOuter: 0.78, coreBud: 3, sizeVar: 0.075, pitchJitter: 7.5, rollJitter: 0.22, yawJitter: 0.09, tilt: 0, rimStart: 0.3 },
     petal: { length: 0.96, width: 0.74, baseWidth: 0.18, widestAt: 0.52, claw: 0.8, tipShape: 'round', tipWidth: 0.44, notch: 0, cup: 0.86, arch: 0.06, droop: 0.12, reflex: 0.17, twist: 0.07, ruffle: 0.04, ruffleFreq: 2.2, ruffleVar: 0.55, asym: 0.05, plump: 0.28, keel: 0.14, edgeWaveZ: 0.21 },
     center: { type: 'stamens', count: 34, radius: 0.09, length: 0.16, anther: 0.026, spread: 0.5 },
     stem: { length: 1.7, bend: 0.1, radius: 0.028, style: 'thorny', leaves: 3, leafSize: 0.52, leafShape: 'ovate', leafArrangement: 'alternate', sepals: 5, sepalsSize: 0.55, buds: 0 },
@@ -69,7 +69,7 @@ export const PRESETS = [
     emoji: '🌻',
     desc: '盘缘放射舌瓣, 致密籽盘, 硬毛粗茎 + 心形大叶',
     flower: { open: 0.95, size: 1.2, layers: 1, petalsPerLayer: 30, layerGrowth: 0.0, headRadius: 0.5, headHeight: 0.02, pitchInner: 74, pitchOuter: 88, scaleInner: 0.95, scaleOuter: 1.0, sizeVar: 0.045, pitchJitter: 3, rollJitter: 0.1, yawJitter: 0.02, rimStart: 0.62, tilt: 26 },
-    petal: { length: 0.56, width: 0.3, baseWidth: 0.34, widestAt: 0.58, claw: 0.14, tipShape: 'round', tipWidth: 0.5, notch: 0, cup: 0.05, arch: 0.03, droop: 0.03, reflex: 0.02, twist: 0.06, ruffle: 0.02, ruffleFreq: 3.4, ruffleVar: 0.5, asym: 0.015, plump: 0.03, keel: 0.02, edgeWaveZ: 0.25, veinCount: 3, thickness: 0.004, edgeThickness: 0.2 },
+    petal: { length: 0.56, width: 0.3, baseWidth: 0.34, widestAt: 0.58, claw: 0.14, tipShape: 'round', tipWidth: 0.5, notch: 0, cup: 0.05, arch: 0.03, droop: 0.03, reflex: 0.02, twist: 0.06, ruffle: 0.02, ruffleFreq: 3.4, ruffleVar: 0.5, asym: 0.015, plump: 0.03, keel: 0.02, edgeWaveZ: 0.25, veinCount: 3, thickness: 0.0014, edgeThickness: 0.2 },
     center: { type: 'disc', count: 900, radius: 0.44, length: 0.05, anther: 0.01, spread: 0.3 },
     stem: { length: 2.3, bend: 0.1, radius: 0.05, style: 'hairy', leaves: 5, leafSize: 1.05, leafShape: 'cordate', leafArrangement: 'alternate', sepals: 10, sepalsSize: 0.3, buds: 0 },
     material: { baseColor: '#f5a107', midColor: '#ffc81f', tipColor: '#ffe14a', gradPos: 0.6, throatColor: '#b4660d', veinStrength: 0.22, translucency: 0.8, sheen: 0.3, roughness: 0.62, emissive: 0.0, centerColor: '#3f2210', stemColor: '#4f7f36', leafColor: '#32682e', leafTipColor: '#6fae4c' },
@@ -146,7 +146,7 @@ export const PRESETS = [
     emoji: '🦋',
     desc: '3 萼片 + 2 蝶翼花瓣 + 唇瓣, 肉质宽带叶',
     flower: { open: 0.9, size: 1.0, layers: 2, petalsPerLayer: 2, layerGrowth: 0.5, headRadius: 0.05, headHeight: 0.05, pitchInner: 76, pitchOuter: 84, scaleInner: 1.0, scaleOuter: 0.82, sizeVar: 0.03, pitchJitter: 3, rollJitter: 0.08, layerYaw: 1.5708, minPerLayer: 2, widthCap: 22 },
-    petal: { length: 0.84, width: 1.05, baseWidth: 0.24, widestAt: 0.52, tipShape: 'round', tipWidth: 0.62, notch: 0, cup: 0.07, arch: 0.02, droop: 0.02, reflex: 0.01, twist: 0.02, ruffle: 0.015, ruffleFreq: 2.2, ruffleVar: 0.4, asym: 0.02, plump: 0.12, keel: 0.06, edgeWaveZ: 0.14, veinCount: 5, thickness: 0.016, edgeThickness: 0.55 },
+    petal: { length: 0.84, width: 1.05, baseWidth: 0.24, widestAt: 0.52, tipShape: 'round', tipWidth: 0.62, notch: 0, cup: 0.07, arch: 0.02, droop: 0.02, reflex: 0.01, twist: 0.02, ruffle: 0.015, ruffleFreq: 2.2, ruffleVar: 0.4, asym: 0.02, plump: 0.12, keel: 0.06, edgeWaveZ: 0.14, veinCount: 5, thickness: 0.0056, edgeThickness: 0.55 },
     center: { type: 'pistil', count: 1, radius: 0.035, length: 0.06, anther: 0.014, spread: 0.2 },
     stem: { length: 1.2, bend: 0.16, radius: 0.022, style: 'smooth', leaves: 3, leafSize: 0.55, leafShape: 'ovate', leafArrangement: 'opposite', sepals: 0, sepalsSize: 0, buds: 0 },
     material: { baseColor: '#f4eef6', midColor: '#f8e3ef', tipColor: '#ffffff', gradPos: 0.55, throatColor: '#d24a86', veinStrength: 0.18, translucency: 0.85, sheen: 0.55, roughness: 0.38, emissive: 0.0, centerColor: '#e0447f', stemColor: '#4f7a44', leafColor: '#2f6b3a', leafTipColor: '#6aa05a' },
@@ -157,7 +157,7 @@ export const PRESETS = [
     emoji: '🤍',
     desc: '9 枚花被片 3 轮, 先花后叶',
     flower: { open: 0.82, size: 1.1, layers: 3, petalsPerLayer: 3, layerGrowth: 0, headRadius: 0.075, headHeight: 0.16, pitchInner: 16, pitchOuter: 62, scaleInner: 0.74, scaleOuter: 1.0, sizeVar: 0.03, pitchJitter: 3, rollJitter: 0.08, yawJitter: 0.03, widthCap: 14 },
-    petal: { length: 0.95, width: 0.7, baseWidth: 0.26, widestAt: 0.62, tipShape: 'round', tipWidth: 0.46, notch: 0, cup: 0.3, arch: 0.08, droop: 0.05, reflex: 0.12, twist: 0.05, ruffle: 0.025, ruffleFreq: 2.4, ruffleVar: 0.4, asym: 0.03, plump: 0.2, keel: 0.14, edgeWaveZ: 0.22, veinCount: 7, thickness: 0.011, edgeThickness: 0.5 },
+    petal: { length: 0.95, width: 0.7, baseWidth: 0.26, widestAt: 0.62, tipShape: 'round', tipWidth: 0.46, notch: 0, cup: 0.3, arch: 0.08, droop: 0.05, reflex: 0.12, twist: 0.05, ruffle: 0.025, ruffleFreq: 2.4, ruffleVar: 0.4, asym: 0.03, plump: 0.2, keel: 0.14, edgeWaveZ: 0.22, veinCount: 7, thickness: 0.0039, edgeThickness: 0.5 },
     center: { type: 'stamens', count: 96, radius: 0.095, length: 0.22, anther: 0.018, spread: 0.3 },
     stem: { length: 1.7, bend: 0.07, radius: 0.036, style: 'smooth', leaves: 0, leafSize: 0.6, leafShape: 'ovate', leafArrangement: 'alternate', sepals: 3, sepalsSize: 0.4, buds: 0 },
     material: { baseColor: '#f6eef0', midColor: '#fdf7f8', tipColor: '#ffffff', gradPos: 0.6, throatColor: '#e8c8cf', veinStrength: 0.16, translucency: 0.8, sheen: 0.6, roughness: 0.44, emissive: 0.0, centerColor: '#f4e6b8', stemColor: '#6b6a52', leafColor: '#4e7a44', leafTipColor: '#82b06a' },
@@ -168,7 +168,7 @@ export const PRESETS = [
     emoji: '🌺',
     desc: '5 大瓣, 雄蕊柱突出, 菱状三裂叶',
     flower: { open: 0.95, size: 1.0, layers: 1, petalsPerLayer: 5, layerGrowth: 0, headRadius: 0.05, headHeight: 0.04, pitchInner: 96, pitchOuter: 96, scaleInner: 1, scaleOuter: 1, sizeVar: 0.04, pitchJitter: 5, rollJitter: 0.1, widthCap: 34 },
-    petal: { length: 0.86, width: 1.6, baseWidth: 0.14, widestAt: 0.6, tipShape: 'round', tipWidth: 0.42, notch: 0.02, cup: 0.16, arch: 0.06, droop: 0.03, reflex: 0.1, twist: 0.02, ruffle: 0.03, ruffleFreq: 3.0, ruffleVar: 0.5, asym: 0.03, plump: 0.2, keel: 0.06, edgeWaveZ: 0.18, veinCount: 9, thickness: 0.007, edgeThickness: 0.45 },
+    petal: { length: 0.86, width: 1.6, baseWidth: 0.14, widestAt: 0.6, tipShape: 'round', tipWidth: 0.42, notch: 0.02, cup: 0.16, arch: 0.06, droop: 0.03, reflex: 0.1, twist: 0.02, ruffle: 0.03, ruffleFreq: 3.0, ruffleVar: 0.5, asym: 0.03, plump: 0.2, keel: 0.06, edgeWaveZ: 0.18, veinCount: 9, thickness: 0.0025, edgeThickness: 0.45 },
     center: { type: 'pistil', count: 1, radius: 0.03, length: 0.26, anther: 0.02, spread: 0.25 },
     stem: { length: 1.6, bend: 0.1, radius: 0.028, style: 'smooth', leaves: 4, leafSize: 0.6, leafShape: 'ovate', leafArrangement: 'alternate', sepals: 5, sepalsSize: 0.4, buds: 0 },
     material: { baseColor: '#c94a86', midColor: '#e884b0', tipColor: '#ffc6dc', gradPos: 0.52, throatColor: '#8a1c46', veinStrength: 0.36, translucency: 0.78, sheen: 0.45, roughness: 0.5, emissive: 0.0, centerColor: '#f0d270', stemColor: '#4b7b3f', leafColor: '#3b7038', leafTipColor: '#78b158' },
@@ -179,7 +179,7 @@ export const PRESETS = [
     emoji: '🌷',
     desc: '草本重瓣, 柔粉大花, 二回三出叶',
     flower: { open: 0.86, size: 1.06, layers: 7, petalsPerLayer: 6, layerGrowth: 0.1, headRadius: 0.12, headHeight: 0.26, pitchInner: 8, pitchOuter: 76, scaleInner: 0.54, scaleOuter: 1.02, sizeVar: 0.07, pitchJitter: 7, rollJitter: 0.18, widthCap: 18 },
-    petal: { length: 0.92, width: 0.82, baseWidth: 0.18, widestAt: 0.52, tipShape: 'round', tipWidth: 0.32, notch: 0.03, cup: 0.42, arch: 0.14, droop: 0.05, reflex: 0.1, twist: 0.08, ruffle: 0.06, ruffleFreq: 3.4, ruffleVar: 0.5, asym: 0.04, plump: 0.22, keel: 0.1, edgeWaveZ: 0.28, veinCount: 7, thickness: 0.01 },
+    petal: { length: 0.92, width: 0.82, baseWidth: 0.18, widestAt: 0.52, tipShape: 'round', tipWidth: 0.32, notch: 0.03, cup: 0.42, arch: 0.14, droop: 0.05, reflex: 0.1, twist: 0.08, ruffle: 0.06, ruffleFreq: 3.4, ruffleVar: 0.5, asym: 0.04, plump: 0.22, keel: 0.1, edgeWaveZ: 0.28, veinCount: 7, thickness: 0.0036 },
     center: { type: 'stamens', count: 48, radius: 0.085, length: 0.12, anther: 0.016, spread: 0.5 },
     stem: { length: 1.5, bend: 0.07, radius: 0.03, style: 'smooth', leaves: 4, leafSize: 0.58, leafShape: 'ovate', leafArrangement: 'alternate', sepals: 5, sepalsSize: 0.5, buds: 0 },
     material: { baseColor: '#e0699a', midColor: '#f4a7c2', tipColor: '#fde0ea', gradPos: 0.55, throatColor: '#a83263', veinStrength: 0.3, translucency: 0.78, sheen: 0.5, roughness: 0.5, emissive: 0.0, centerColor: '#f3cf66', stemColor: '#4d7d3c', leafColor: '#3b6f34', leafTipColor: '#79b055' },
@@ -190,7 +190,7 @@ export const PRESETS = [
     emoji: '🏵',
     desc: '五圆瓣, 雄蕊外伸, 先花后叶',
     flower: { open: 0.9, size: 0.85, layers: 1, petalsPerLayer: 5, layerGrowth: 0, headRadius: 0.06, headHeight: 0.06, pitchInner: 74, pitchOuter: 74, scaleInner: 1, scaleOuter: 1, sizeVar: 0.04, pitchJitter: 4, rollJitter: 0.12, widthCap: 30 },
-    petal: { length: 0.52, width: 0.55, baseWidth: 0.4, widestAt: 0.55, tipShape: 'round', tipWidth: 0.55, notch: 0, cup: 0.22, arch: 0.08, droop: 0.02, reflex: 0.06, twist: 0.03, ruffle: 0.02, ruffleFreq: 2.6, ruffleVar: 0.4, asym: 0.02, plump: 0.18, keel: 0.05, edgeWaveZ: 0.15, veinCount: 5, thickness: 0.006 },
+    petal: { length: 0.52, width: 0.55, baseWidth: 0.4, widestAt: 0.55, tipShape: 'round', tipWidth: 0.55, notch: 0, cup: 0.22, arch: 0.08, droop: 0.02, reflex: 0.06, twist: 0.03, ruffle: 0.02, ruffleFreq: 2.6, ruffleVar: 0.4, asym: 0.02, plump: 0.18, keel: 0.05, edgeWaveZ: 0.15, veinCount: 5, thickness: 0.0021 },
     center: { type: 'stamens', count: 45, radius: 0.06, length: 0.14, anther: 0.018, spread: 0.45 },
     stem: { length: 1.15, bend: 0.14, radius: 0.018, style: 'smooth', leaves: 2, leafSize: 0.4, leafShape: 'ovate', leafArrangement: 'alternate', sepals: 5, sepalsSize: 0.35, buds: 0 },
     material: { baseColor: '#f3d8e0', midColor: '#fbe9ef', tipColor: '#ffffff', gradPos: 0.55, throatColor: '#c9407a', veinStrength: 0.22, translucency: 0.8, sheen: 0.5, roughness: 0.45, emissive: 0.0, centerColor: '#f0d86a', stemColor: '#5a6b45', leafColor: '#3f6d3a', leafTipColor: '#7cae5f' },
@@ -201,7 +201,7 @@ export const PRESETS = [
     emoji: '🌼',
     desc: '6 枚白花被片 + 黄色杯状副冠',
     flower: { open: 0.96, size: 1.0, layers: 1, petalsPerLayer: 6, layerGrowth: 0, headRadius: 0.055, headHeight: 0.05, pitchInner: 86, pitchOuter: 92, scaleInner: 1, scaleOuter: 1, sizeVar: 0.03, pitchJitter: 3, rollJitter: 0.08, layerYaw: 1.0472, widthCap: 24, corona: { enabled: true, height: 0.105, baseRadius: 0.016, topRadius: 0.038, color: '#f2ab12', offsetY: 0 } },
-    petal: { length: 0.52, width: 0.36, baseWidth: 0.24, widestAt: 0.42, tipShape: 'round', tipWidth: 0.5, notch: 0, cup: 0.1, arch: 0.04, droop: 0.02, reflex: 0.03, twist: 0.02, ruffle: 0.03, ruffleFreq: 2.2, ruffleVar: 0.4, asym: 0.02, plump: 0.07, keel: 0.06, edgeWaveZ: 0.12, veinCount: 5, thickness: 0.0045, edgeThickness: 0.3 },
+    petal: { length: 0.52, width: 0.36, baseWidth: 0.24, widestAt: 0.42, tipShape: 'round', tipWidth: 0.5, notch: 0, cup: 0.1, arch: 0.04, droop: 0.02, reflex: 0.03, twist: 0.02, ruffle: 0.03, ruffleFreq: 2.2, ruffleVar: 0.4, asym: 0.02, plump: 0.07, keel: 0.06, edgeWaveZ: 0.12, veinCount: 5, thickness: 0.0016, edgeThickness: 0.3 },
     center: { type: 'stamens', count: 6, radius: 0.016, length: 0.05, anther: 0.012, spread: 0.2 },
     stem: { length: 1.3, bend: 0.1, radius: 0.026, style: 'smooth', leaves: 3, leafSize: 1.0, leafShape: 'linear', leafArrangement: 'alternate', sepals: 0, sepalsSize: 0, buds: 0 },
     material: { baseColor: '#fbf7ea', midColor: '#fffdf5', tipColor: '#ffffff', gradPos: 0.5, throatColor: '#f2c84a', veinStrength: 0.16, translucency: 0.78, sheen: 0.55, roughness: 0.42, emissive: 0.0, centerColor: '#efc23f', stemColor: '#6f8a4a', leafColor: '#5e8a52', leafTipColor: '#9dc07a' },
@@ -212,7 +212,7 @@ export const PRESETS = [
     emoji: '🔔',
     desc: '蓝紫钟状花冠, 5 裂尖瓣, 轮生叶',
     flower: { open: 0.95, size: 1.0, layers: 1, petalsPerLayer: 5, layerGrowth: 0, headRadius: 0.065, headHeight: 0.16, pitchInner: 44, pitchOuter: 44, scaleInner: 1, scaleOuter: 1, sizeVar: 0.03, pitchJitter: 3, rollJitter: 0.08, widthCap: 26, bell: { enabled: true, heightFrac: 0.55 } },
-    petal: { length: 0.6, width: 0.68, baseWidth: 0.34, widestAt: 0.34, tipShape: 'point', tipWidth: 0.08, notch: 0, cup: 0.19, arch: -0.03, droop: 0.02, reflex: 0.06, twist: 0.03, ruffle: 0.015, ruffleFreq: 2.4, ruffleVar: 0.4, asym: 0.02, plump: 0.1, keel: 0.04, edgeWaveZ: 0.08, veinCount: 5, thickness: 0.0065, edgeThickness: 0.28, micro: 0.35 },
+    petal: { length: 0.6, width: 0.68, baseWidth: 0.34, widestAt: 0.34, tipShape: 'point', tipWidth: 0.08, notch: 0, cup: 0.19, arch: -0.03, droop: 0.02, reflex: 0.06, twist: 0.03, ruffle: 0.015, ruffleFreq: 2.4, ruffleVar: 0.4, asym: 0.02, plump: 0.1, keel: 0.04, edgeWaveZ: 0.08, veinCount: 5, thickness: 0.0023, edgeThickness: 0.28, micro: 0.35 },
     center: { type: 'stamens', count: 5, radius: 0.05, length: 0.16, anther: 0.02, spread: 0.35 },
     stem: { length: 1.5, bend: 0.08, radius: 0.024, style: 'smooth', leaves: 4, leafSize: 0.5, leafShape: 'ovate', leafArrangement: 'whorled', sepals: 5, sepalsSize: 0.3, buds: 0 },
     material: { baseColor: '#5b4bb0', midColor: '#7f74d8', tipColor: '#c3bcf0', gradPos: 0.5, throatColor: '#3a2f7d', veinStrength: 0.3, translucency: 0.72, sheen: 0.45, roughness: 0.5, emissive: 0.0, centerColor: '#e8dfa0', stemColor: '#4e7a44', leafColor: '#3f7038', leafTipColor: '#7cae5f' },
@@ -222,5 +222,13 @@ export const PRESETS = [
 export function getPreset(id) {
   return PRESETS.find((p) => p.id === id) || PRESETS[0]
 }
+
+
+
+
+
+
+
+
 
 

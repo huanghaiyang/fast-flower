@@ -770,6 +770,19 @@ export class FlowerScene {
     this.shedSpawned = 0
     this.shedCut = 0
     this.materials.setShedCut(0)
+    // 接触解算: 花头 userData 上挂着解算器 (纹理 + solve), 材质从这里拿到位移场
+    this.contacts = uu.contacts || null
+    if (this.contacts) {
+      this.contacts.reset()
+      this.materials.setPetalDisp(
+        this.contacts.texture,
+        this.contacts.grid,
+        this.contacts.rows,
+        params.petal?.collision?.enabled !== false,
+      )
+    } else {
+      this.materials.setPetalDisp(null, null, 0, false)
+    }
     this.petalFall.setColors(
       params.material?.baseColor || '#c4245a',
       params.material?.tipColor || '#ffd7e2',
@@ -810,6 +823,7 @@ export class FlowerScene {
     const radius = Math.max(0.22, sphere.radius)
     const fov = (this.camera.fov * Math.PI) / 180
     const dist = (radius / Math.sin(fov / 2)) * 1.05
+    let zoom = 1
     const dir = new THREE.Vector3(0.62, 0.5, 1).normalize()
     // 调试: ?elev=40&azim=25 手动控制俯仰/方位
     if (typeof location !== 'undefined') {
@@ -819,8 +833,10 @@ export class FlowerScene {
         const az = (Number(q.get('azim') || 0) * Math.PI) / 180
         dir.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize()
       }
+      // 调试: ?zoom=0.45 拉近看建模细节 (1 = 默认全身/花头取景)
+      if (q.has('zoom')) zoom = Math.max(0.12, Number(q.get('zoom')) || 1)
     }
-    const pos = center.clone().addScaledVector(dir, dist)
+    const pos = center.clone().addScaledVector(dir, dist * zoom)
 
     // 花头特写时把视点略抬高, 让花心正对镜头
     if (mode === 'head') {
@@ -953,6 +969,9 @@ export class FlowerScene {
 
     this._updateAnim(dt, w, deg)
 
+    // 花瓣互穿: 开合/生长都改姿态, 必须在姿态更新之后解, 否则算的是上一帧的花。
+    this._updateContacts(dt)
+
     // 手动调光后主光方向变了, 自阴影深度图必须重烘一次才准。
     // 拖滑杆时每帧都在改, 而深度图是一整趟额外的几何绘制 (20 万顶点),
     // 所以限速到 ~12Hz: 视觉上跟着走, 又不会把拖动本身卡住。
@@ -1013,6 +1032,28 @@ export class FlowerScene {
       this.updateShadowMap()
     }
     return on ? e : 1
+  }
+
+  /**
+   * 花瓣接触解算: 每帧把"这瓣该往哪让"解出来写进位移场纹理。
+   * 姿态 (开合角) 刚被 _updateAnim 改过, 所以必须紧跟在它后面跑。
+   */
+  _updateContacts(dt) {
+    const c = this.contacts
+    if (!c) return
+    const p = this.params?.petal?.collision || {}
+    const on = p.enabled !== false
+    c.setEnabled(on)
+    this.materials.setPetalDisp(null, null, 0, on)
+    // 花头整个收起来了 (掉光/隐藏) 就别再算了
+    if (!on || (this.headObj && !this.headObj.visible)) return
+    c.solve(dt, {
+      openAmt: this.materials.petal.uniforms.uOpenAmt.value,
+      strength: p.strength ?? 1,
+      maxPush: p.maxPush ?? 0.032,
+      smooth: Math.round(p.smooth ?? 2),
+      rate: p.rate ?? 16,
+    })
   }
 
   _updateAnim(dt, wind, windDeg) {
@@ -1171,6 +1212,7 @@ export class FlowerScene {
     this.renderer.domElement.remove()
   }
 }
+
 
 
 

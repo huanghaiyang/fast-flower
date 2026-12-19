@@ -30,6 +30,8 @@ function tagOpenWeight(geo, w) {
   geo.setAttribute('aOpenW', new THREE.BufferAttribute(arr, 1))
 }
 import { bakePetalAO, sampleAO } from './raytrace.js'
+import { buildPetalContacts } from './petalContact.js'
+import { resolveClipping } from './clipSolver.js'
 import { buildTaperedTube, paintGeometry, geometryStats } from './geometryUtils.js'
 
 const TAU = Math.PI * 2
@@ -113,11 +115,53 @@ function paletteFromMaterial(m) {
  * 迭代几轮, 像插花时一片片把花瓣理顺。只推数组靠后的那片 —— 花由内向外开,
  * 内层定住外围的走向。
  */
-function relaxPetalCollisions(jobs, { iterations = 3, thickness = 0.0085, maxStep = 0.0075 } = {}) {
-  const n = jobs.length
+/**
+ * 瓣身法向叠压 (imbrication)
+ * ------------------------------------------------------------
+ * 同层花瓣的张角与半径几乎相同, 它们的中面其实是同一个回转面 —— 两片在投影重叠的
+ * 地方是"同一个面", 不是"贴着", 所以无论怎么推都会互相穿过。真实花瓣是瓦片式叠压:
+ * 相邻两片沿法线错开一个厚度。这里把瓣身整体沿局部 +Y (法线) 平移 amount,
+ * 位移从瓣爪之后开始渐入 (v<0.02 为 0, 0.34 处满值), 瓣基仍然严格贴住花托。
+ * 中面代理网格 (contactGrid) 同步平移, 否则接触解算量的还是旧位置。
+ */
+/* 调试开关: ?noimb=1 关掉瓣身叠压, 用来给穿模探针做改前基线 */
+const NO_IMBRICATE = typeof location !== 'undefined' && /[?&]noimb=1/.test(location.search)
+/* ?clip=1 打开构建期真几何清障 (默认关: 它会明显拖慢构建, 调完参数再打开) */
+const CLIP_ON = typeof location !== 'undefined' && /[?&]clip=1/.test(location.search)
+
+function imbricateBlade(geo, amount, roll) {
+  if (!amount && !roll) return
+  const pos = geo.getAttribute('position')
+  const uv = geo.getAttribute('uv')
+  if (!pos || !uv) return
+  const apply = (x, y, v) => {
+    const w = smoothstep(0.01, 0.34, v)
+    if (w <= 0) return y
+    const du = x * 2 - 1
+    return y + (amount + (roll || 0) * du) * w
+  }
+  for (let i = 0; i < pos.count; i++) {
+    pos.setY(i, apply(uv.getX(i), pos.getY(i), uv.getY(i)))
+  }
+  pos.needsUpdate = true
+  const cg = geo.userData.contactGrid
+  if (cg) {
+    for (let b = 0; b < cg.nv; b++) {
+      const v = cg.nv > 1 ? b / (cg.nv - 1) : 1
+      for (let a = 0; a < cg.nu; a++) {
+        const x = cg.nu > 1 ? a / (cg.nu - 1) : 0.5
+        const o = (b * cg.nu + a) * 3 + 1
+        cg.pos[o] = apply(x, cg.pos[o], v)
+      }
+    }
+  }
+  geo.computeBoundingSphere()
+}
+
+function relaxPetalCollisions(jobs, { iterations = 3, thickness = 0.0024, maxStep = 0.0075 } = {}) {  const n = jobs.length
   if (n < 2) return 0
   // 盒子厚度取真实厚度的 2.1 倍: 贴着表面擦过去的瓣不算穿插, 留一点容差
-  const ht = Math.max(thickness * 2.1, 0.005)
+  const ht = Math.max(thickness * 2.1, 0.0018)
   // 采样必须铺开"面"而不是只走"中脊": 宽瓣(牡丹宽 0.95)互相穿插时, 中脊往往
   // 还在外面, 是瓣缘先扎进邻瓣 —— 只测中脊就漏判, 屏幕上就是瓣与瓣之间
   // 冒出的一根根薄片。这里按 3×4 的网格采样整个瓣面。
@@ -441,6 +485,8 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
   const petalJobs = []
   // 每层花瓣基部的圆心 (半径, 高度) —— 花托的剖面必须穿过这些点
   const baseRings = []
+  // 花心的小瓣只当碰撞的"静态障碍物": 它们被包在最里面, 自己不需要让位
+  const coreJobs = []
   let petalCount = 0
 
   // 花心内卷: 一圈窄而向内合拢的小瓣, 把轴心封住, 形成玫瑰那种紧卷的花心
@@ -470,6 +516,7 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
       m.multiply(new THREE.Matrix4().makeRotationZ(rng.jitter(0.25)))
       m.scale(new THREE.Vector3(s, s, s))
       geo.applyMatrix4(m)
+      coreJobs.push({ geo, matrix: m, id: -1 })
       petalGeos.push(geo)
       petalCount++
     }
@@ -512,7 +559,7 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
       // ★ 宽度上限: 只用来兜住"内层半径极小 + 花瓣极宽"这种病态情况。
       //   早期按 3.5r 卡包角会把玫瑰压成大丽花的尖刀片 —— 真实的玫瑰花瓣就是大叠抱,
       //   柔化穿插靠的是张角/滚转的随机化 + 内外层压深, 不是把瓣削窄。
-      const capWidth = (arc * (flower.widthCap ?? 7.5)) / Math.max(1e-4, petal.width)
+      const capWidth = (arc * (flower.widthCap ?? 5.4)) / Math.max(1e-4, petal.width)
 
       const vary = {
         lengthScale: 1 + rng.jitter(0.045),
@@ -541,6 +588,23 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
         petalT: i / count,
         id: petalCount,
       })
+      /* 瓣身法向叠压 (imbrication) —— 这是"初始姿势就不相穿"的前提
+       * 同层花瓣的张角与半径几乎相同, 中面其实是**同一个回转面**: 两片在投影重叠的
+       * 地方是"同一个面"而不是"贴着", 所以必然互穿 (穿模的根因, 不是求解器不够强)。
+       * 真实花瓣是螺旋瓦片式叠压: 顺着方位角每一片都比前一片更靠外一个厚度。
+       * 这里按同层序号做单调抬升, 相邻两片正好错开一个厚度; 整圈从 -T/2 跨到 +T/2,
+       * 圆环闭合处那一处落差由最外片盖住, 而不是每两片都留一处零间距。
+       * 位移从瓣爪之后渐入, 瓣基仍然贴在花托上。
+       */
+      const th = petal.thickness ?? 0.0024
+      if (!NO_IMBRICATE) {
+        imbricateBlade(
+          geo,
+          count > 2 ? (i - (count - 1) / 2) * th * 0.9 : 0,
+          // 卷叠咬合: 瓣的左缘抬起、右缘压下 (convolute), 相邻两片是"一上一下"互相咬住的
+          th * 0.75,
+        )
+      }
       // 开合权重: 内层本来就是竖着包心的, 让它少转; 外层翻得最开, 收拢时摆幅最大
       tagOpenWeight(geo, layers > 1 ? lerp(0.45, 1.0, t) : 1.0)
       const m = new THREE.Matrix4()
@@ -573,9 +637,19 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
   // 按层分别合并, 而不是全部塞进一个 mesh —— 半透明材质要求"由内向外"绘制,
   // 一个 mesh 内部的三角形没有顺序可言, 混色会乱成一团。分层之后 three 会按
   // 包围球距离对透明物体排序, 层序天然就是内→外。
+  for (const j of petalJobs) j.geo.applyMatrix4(j.matrix)
+
+  /* 构建期真几何清障 —— 初始姿势就已经互相插进去了, 运行时解算受时间预算/钉瓣基
+   * 限制只能动零点几毫米, 救不回来。这里直接在三角网格层面找相交三角对,
+   * 让径向更外的那一片沿自身法线让开, 迭代到不再相交。
+   * 必须在 applyMatrix4 之后 (全部在同一空间)、合并之前。
+   */
+  const clearance = CLIP_ON
+    ? resolveClipping(petalJobs, { thickness: petal.thickness ?? 0.0024, iterations: 6 })
+    : { meshes: 0, pairs: 0, hits: 0, iters: 0 }
+
   const byLayer = new Map()
   for (const j of petalJobs) {
-    j.geo.applyMatrix4(j.matrix)
     if (!byLayer.has(j.layer)) byLayer.set(j.layer, [])
     byLayer.get(j.layer).push(j.geo)
   }
@@ -612,6 +686,14 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
     }
     attr.needsUpdate = true
   }
+
+  /* ---- 花瓣接触解算器 ----
+   * 建一次, 跟着花头走。运行时的开合/生长会让花瓣互相压进去, 靠它每帧把位移场解出来,
+   * 顶点着色器按 uv 采样 (见 materials.js 的 uPetalDisp)。
+   * 静姿势先热解一次: 打开页面第一帧就是干净的, 不会看到"先扎一会儿再弹开"。
+   */
+  const contacts = buildPetalContacts(petalJobs, { rankOfId, hinge: 0.34, coreJobs })
+  if (contacts) contacts.solve(0.5, { openAmt: 0, warmup: true, strength: 1, maxPush: 0.03 })
 
   // 花心最里面的几片小瓣 (core bud): 单独一个 mesh, 最后绘制 (最靠内)
   if (petalGeos.length) {
@@ -736,6 +818,9 @@ function buildHead(flower, petal, center, pal, seg, rng, mats, opts = {}) {
     }
   })
   head.userData.collisionPushes = pushes
+  // 接触解算器: 纹理 + solve(), 由 sceneManager 每帧驱动
+  head.userData.contacts = contacts
+  head.userData.clearance = clearance
   return head
 }
 
@@ -1357,6 +1442,15 @@ export function buildFlower(params, mats, seg) {
     },
   }
 }
+
+
+
+
+
+
+
+
+
 
 
 

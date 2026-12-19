@@ -54,6 +54,7 @@ export const DEFAULT_PARAMS = {
     // 副冠: 水仙那圈小杯。花被片是平的, 副冠必须是真正的杯体才认得出是水仙
     corona: { enabled: false, height: 0.06, baseRadius: 0.018, topRadius: 0.045, color: '#f2ab12', offsetY: 0 },
   },
+  // 花瓣
   petal: {
     length: 0.78,          // 花瓣长度 (世界单位, 1 ≈ 10cm)
     width: 0.72,           // 最大宽度
@@ -80,10 +81,18 @@ export const DEFAULT_PARAMS = {
     serrationFreq: 12,     // 齿数
     fringe: 0,             // 瓣尖流苏切齿深度 0~1 (康乃馨/剪秋罗)
     fringeFreq: 20,        // 流苏齿数
-    thickness: 0.0085,     // 花瓣真实厚度 (双层壳体, 1 ≈ 10cm → 0.85mm)
+    thickness: 0.0045,     // 花瓣真实厚度 (双层壳体, 1 ≈ 10cm → 0.85mm)
     edgeThickness: 0.42,   // 边缘保留的厚度比例: 0 = 刀口, 0.45 = 圆角厚边
     micro: 0.6,            // 微观起伏强度 (打碎"数学曲面"的完美高光)
     lip: 0.32,             // 边缘卷唇 (最外侧上翘, 让轮廓是弧线而不是硬边)
+    // 花瓣互穿/形变解算 (petalContact.js): 每帧算"邻瓣把这片顶开多少", 顶点着色器采样
+    collision: {
+      enabled: true,
+      strength: 1.35,      // 位移强度: 1 = 完全让开; <1 允许轻微贴合 (软花)
+      maxPush: 0.014,      // 单点最大位移 (世界单位, 1 ≈ 10cm) —— 上限防止解算发散
+      smooth: 2,           // 位移场拉普拉斯平滑次数 (0 = 点状顶开, 2~3 = 整片弯)
+      rate: 22,            // 收敛速度 (1/s): 越小越"软", 越大越"硬"
+    },
   },
   center: {
     type: 'stamens',       // stamens | disc | pistil | none
@@ -306,3 +315,5 @@ export function resolveSegments(params) {
   }
   return { uSeg, vSeg, label: level.label }
 }
+
+

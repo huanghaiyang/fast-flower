@@ -514,6 +514,35 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
   geo.setIndex(new THREE.BufferAttribute(outIdx, 1))
   geo.computeVertexNormals()
   geo.computeBoundingSphere()
+
+  /* 接触解算代理 (接触网格)
+   * ------------------------------------------------------------
+   * 运行时"禁止花瓣互穿"不可能在 50 万个顶点上解: 每帧扫一遍就是几百万次相交测试。
+   * 但花瓣是一张光滑曲面, 只需要在一张 5×7 的小网格上解出位移场, 再让顶点着色器
+   * 用 uv 双线性插值把位移铺回整片 —— 解算量降到千级, 而画面上的形变是连续的。
+   * 这里存的是 **中面** (midPos, 未做厚度偏移) 与每点的半厚度, 接触判断必须在
+   * 中面上做: 拿偏移后的外壳去比, 每片都会"自己扎自己"。
+   */
+  {
+    const NU = Math.min(uSeg + 1, 5)
+    const NV = Math.min(vSeg + 1, 7)
+    const gp = new Float32Array(NU * NV * 3)
+    const gh = new Float32Array(NU * NV)
+    for (let b = 0; b < NV; b++) {
+      const j = Math.round((b / (NV - 1)) * vSeg)
+      for (let a = 0; a < NU; a++) {
+        const i = Math.round((a / (NU - 1)) * uSeg)
+        const src = (j * (uSeg + 1) + i) * 3
+        const dst = (b * NU + a) * 3
+        gp[dst] = midPos[src]
+        gp[dst + 1] = midPos[src + 1]
+        gp[dst + 2] = midPos[src + 2]
+        gh[b * NU + a] = halfT[j * (uSeg + 1) + i]
+      }
+    }
+    geo.userData.contactGrid = { nu: NU, nv: NV, pos: gp, halfT: gh }
+  }
+
   return geo
 }
 

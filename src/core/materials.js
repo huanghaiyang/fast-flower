@@ -146,6 +146,13 @@ attribute float aPetalId;
 uniform float uShedCut;
 varying float vShedRank;
 
+// 接触位移场: CPU 每帧解出来的"这瓣该往哪让、让多少", 组织成 (nu × nv) 的一张小网格,
+// 按 (瓣号, uv) 采样。它解决的是"花瓣动起来互相穿模"——在顶点上做, 5 万顶点也不多花 CPU。
+uniform sampler2D uPetalDisp;
+uniform vec2 uDispGrid;   // (nu, nv) 网格分辨率
+uniform float uDispRows;  // 纹理总行数 / nv = 花瓣行数
+uniform float uDispOn;
+
 ${WIND_DECL}
 ${WIND_FN}
 
@@ -173,8 +180,23 @@ void main() {
     pos = vec3(rd.x * nr, pos.y + dr * sa, rd.y * nr);
   }
 
-  vec4 world = modelMatrix * vec4(pos, 1.0);
-  // 阴影贴图是构建时用"未变形"姿态烘的静态图。所以采样必须回到未变形的位置,
+  // 接触位移: 解算器在"花头空间"里解出每片花瓣中面的位移场, 这里按 (瓣号, uv) 双线性取样加回去。
+  // 放在铰链之后 —— 解算是在铰链变换后的姿态上做的, 顺序反过来就不是同一张曲面了。
+  if (uDispOn > 0.5) {
+    float row = max(vShedRank, 0.0);
+    float gv = clamp(vUv.y, 0.0, 1.0) * (uDispGrid.y - 1.0);
+    float v0 = floor(gv);
+    float tv = gv - v0;
+    float x = (clamp(vUv.x, 0.0, 1.0) * (uDispGrid.x - 1.0) + 0.5) / uDispGrid.x;
+    float h = uDispRows * uDispGrid.y;
+    float y0 = (row * uDispGrid.y + v0 + 0.5) / h;
+    float y1 = (row * uDispGrid.y + min(v0 + 1.0, uDispGrid.y - 1.0) + 0.5) / h;
+    vec3 d0 = texture2D(uPetalDisp, vec2(x, y0)).xyz;
+    vec3 d1 = texture2D(uPetalDisp, vec2(x, y1)).xyz;
+    pos += mix(d0, d1, tv);
+  }
+
+  vec4 world = modelMatrix * vec4(pos, 1.0);  // 阴影贴图是构建时用"未变形"姿态烘的静态图。所以采样必须回到未变形的位置,
   // 否则风一吹花瓣自己移动, 而深度图还留在原地 —— 阴影会像贴纸一样在表面滑动。
   vec3 worldRest = world.xyz;
   // 环境风: 与花茎/花盘/籽粒共用同一场位移, 部件之间不会脱开
@@ -661,6 +683,9 @@ export function createMaterials(params) {
   // 1x1 全白占位纹理: 未启用阴影时也不能给采样器一个 null
   const blank = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1)
   blank.needsUpdate = true
+  // 1x1 全零: 接触位移场的空纹理 (未解算时采样结果是 (0,0,0), 加在顶点上等于没加)
+  const dispBlank = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1)
+  dispBlank.needsUpdate = true
 
   // 风场 uniform: 整个材质集共用同一批对象。花瓣着色器直接引用, 标准材质在
   // onBeforeCompile 里 Object.assign 进来 —— 所以每帧只写一次, 全株同步。
@@ -680,6 +705,11 @@ export function createMaterials(params) {
     uOpenHinge: { value: 0.34 },
     // 掉瓣: 已脱落的片数 (按外层先谢的序号), 0 表示一片都没掉
     uShedCut: { value: 0 },
+    // 接触位移场 (花瓣互穿的解算结果): 默认一张全零的 1x1 纹理 + 关闭开关
+    uPetalDisp: { value: dispBlank },
+    uDispGrid: { value: new THREE.Vector2(5, 7) },
+    uDispRows: { value: 1 },
+    uDispOn: { value: 0 },
   }
 
   const petal = makeShaderMaterial(blank, windU)
@@ -798,6 +828,13 @@ export function createMaterials(params) {
     /** 掉瓣进度: cut = 已经脱落的花瓣片数 (按外层先谢的顺序), <0 关闭 */
     setShedCut(cut) {
       windU.uShedCut.value = Math.max(0, cut)
+    },
+    /** 接触位移场: 纹理 + 网格尺寸 + 行数 (每行 = 一片花瓣的一组 v 层) */
+    setPetalDisp(tex, grid, rows, on) {
+      if (tex) windU.uPetalDisp.value = tex
+      if (grid) windU.uDispGrid.value.set(grid.nu, grid.nv)
+      if (rows) windU.uDispRows.value = rows
+      windU.uDispOn.value = on === false ? 0 : 1
     },
     /** 把求解器解出的状态写进 uniform: 位移来自积分, 不来自时钟 */
     applyWind(s) {

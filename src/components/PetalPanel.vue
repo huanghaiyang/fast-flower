@@ -44,6 +44,22 @@
     <SliderRow label="边缘锯齿" v-model="p.serration" :min="0" :max="1" :step="0.01" hint="沿瓣长的波浪边缘 (整片轮廓收放)" />
     <SliderRow label="锯齿齿数" v-model="p.serrationFreq" :min="3" :max="30" :step="1" hint="沿瓣长的齿数" />
   </Section>
+
+  <!-- data-live: 接触解算每帧都在跑, 调参只改解算器, 不重建几何 -->
+  <div data-live="1">
+    <Section title="瓣间互穿 / 形变解算" hint="Petal Contact">
+      <ToggleRow label="禁止穿模" v-model="c.enabled"
+        hint="每帧在中面上解出每片花瓣的位移场, 把钻到邻瓣里的部分顶回去; 瓣基钉死不动, 所以不会把花瓣从花托里推出来" />
+      <SliderRow label="让位强度" v-model="c.strength" :min="0" :max="1.5" :step="0.01"
+        hint="1 = 完全让开 (硬瓣, 玫瑰/牡丹); 0.6~0.8 = 允许轻微贴压 (薄软瓣, 樱花/虞美人); 0 = 关闭效果但保留解算开销" />
+      <SliderRow label="最大位移" v-model="c.maxPush" :min="0.004" :max="0.08" :step="0.001"
+        hint="单个采样点的位移上限 (1 ≈ 10cm)。太大时解算会互相顶着抖, 太小则密叠的花心顶不开" />
+      <SliderRow label="形变平滑" v-model="c.smooth" :min="0" :max="4" :step="1"
+        hint="位移场做几轮拉普拉斯平滑。0 = 点状顶开 (瓣面鼓小包), 2~3 = 整片顺势弯过去" />
+      <SliderRow label="收敛速度" v-model="c.rate" :min="3" :max="40" :step="1" unit="/s"
+        hint="位移场跟随姿态变化的快慢: 小 = 软肉感 (慢半拍), 大 = 硬挺 (立刻弹开)" />
+    </Section>
+  </div>
 </template>
 
 <script setup>
@@ -51,9 +67,15 @@ import { computed } from 'vue'
 import Section from './ui/Section.vue'
 import SliderRow from './ui/SliderRow.vue'
 import SelectRow from './ui/SelectRow.vue'
+import ToggleRow from './ui/ToggleRow.vue'
 import { state, requestRebuild } from '../store/flowerStore.js'
 
 const p = computed(() => state.params.petal)
+const c = computed(() => {
+  // 旧存档没有 collision 段: 兜底建出来, 否则面板读 undefined.enabled 会白屏
+  if (!state.params.petal.collision) state.params.petal.collision = { enabled: true, strength: 1, maxPush: 0.032, smooth: 2, rate: 16 }
+  return state.params.petal.collision
+})
 
 const tipOptions = [
   { value: 'round', label: '圆钝 round' },
