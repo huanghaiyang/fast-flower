@@ -6,6 +6,7 @@
     <PetalPanel />
     <CenterStemPanel />
     <MaterialPanel />
+    <LightPanel />
     <WindPanel />
     <AnimPanel />
     <QualityPanel />
@@ -25,6 +26,7 @@ import FlowerPanel from './FlowerPanel.vue'
 import PetalPanel from './PetalPanel.vue'
 import CenterStemPanel from './CenterStemPanel.vue'
 import MaterialPanel from './MaterialPanel.vue'
+import LightPanel from './LightPanel.vue'
 import WindPanel from './WindPanel.vue'
 import AnimPanel from './AnimPanel.vue'
 import QualityPanel from './QualityPanel.vue'

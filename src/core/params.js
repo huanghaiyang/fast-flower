@@ -175,6 +175,32 @@ export const DEFAULT_PARAMS = {
     grain: 0.05,       // 胶片颗粒: 抹掉渐变的色带 (尤其米白背景)
     aberration: 0.0,   // 边缘色散 (RGB 分离), 越大越"镜头感"
   },
+  // 光照: 主光/补光/轮廓光/天光。角度用「方位角 + 高度角」而不是 XYZ 坐标,
+  // 因为人对"光从左边 30 度打过来"有直觉, 对方向向量没有。
+  light: {
+    preset: 'studio',
+    // 主光: 决定明暗交界、花瓣厚度透光和自阴影方向
+    keyAzim: 38,        // 方位角 (度): 0 = 正对镜头, 左负右正
+    keyElev: 46,        // 高度角 (度): 90 = 正上方顶光, 0 = 与花同高
+    keyIntensity: 2.35,
+    keyColor: '#fff5e8',
+    // 补光: 从主光反侧打过来, 只负责把暗部抬起来, 不参与阴影
+    fillAzim: -118,
+    fillElev: 27,
+    fillIntensity: 1.0,
+    fillColor: '#cfe2ff',
+    // 轮廓光: 从背后擦过花缘, 勾出绒毛/半透明的边
+    rimAzim: 196,
+    rimElev: 34,
+    rimIntensity: 1.15,
+    rimColor: '#ffd9e8',
+    // 天光: 上蓝下暖的半球光, 给整个场景一层无方向的底
+    hemiIntensity: 0.55,
+    skyColor: '#ffffff',
+    groundColor: '#cbb8a4',
+    // 自阴影锐度: 越大阴影边缘越硬 (对应当前 5×5 PCF 的采样半径缩放)
+    shadowSoft: 1.0,
+  },
   // 环境风与四种物性: 全部在顶点着色器里算, 不占 CPU、不影响生成速度
   wind: {
     strength: 0.6,   // 风力总强度 (0 = 静止)

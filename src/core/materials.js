@@ -239,6 +239,7 @@ uniform sampler2D uShadowMap;
 uniform float uShadowOn;
 uniform float uShadowBias;
 uniform float uShadowSoft;
+uniform float uShadowRadius;
 uniform vec2 uShadowTexel;
 
 varying vec2 vUv;
@@ -274,7 +275,7 @@ float sampleShadow(vec3 N) {
   float soft = uShadowSoft;
   for (int y = -2; y <= 2; y++) {
     for (int x = -2; x <= 2; x++) {
-      vec2 offset = vec2(float(x), float(y)) * uShadowTexel * 1.4;
+      vec2 offset = vec2(float(x), float(y)) * uShadowTexel * uShadowRadius;
       float d = unpackRGBAToDepth(texture2D(uShadowMap, sc.xy + offset));
       // 深度图里 z 越大 = 离光源越远。片元比遮挡物更远 (sc.z > d) 才是「被挡住」,
       // 所以受光量是 1 - smoothstep(...)。写反的话整朵花会被均匀压灰 —— 就是"塑料感"。
@@ -640,6 +641,7 @@ function makeShaderMaterial(shadowDefault, windU) {
       uShadowBias: { value: 0.0016 },
       uShadowOffset: { value: 0.0022 },
       uShadowSoft: { value: 0.0008 },
+      uShadowRadius: { value: 1.4 },
       uShadowTexel: { value: new THREE.Vector2(1 / 2048, 1 / 2048) },
       uTerm: { value: typeof location !== 'undefined' ? Number(new URLSearchParams(location.search).get('term') || 0) : 0 },
     },
@@ -824,7 +826,7 @@ export function createMaterials(params) {
     },
     update,
     /** 自阴影: 由 sceneManager 在每次重建后把深度图与投影矩阵灌进来 */
-    setShadow({ map, matrix, texel, on, bias, soft }) {
+    setShadow({ map, matrix, texel, on, bias, soft, radius }) {
       for (const mat of [petal, leaf]) {
         const u = mat.uniforms
         if (map) u.uShadowMap.value = map
@@ -832,7 +834,15 @@ export function createMaterials(params) {
         if (texel) u.uShadowTexel.value.copy(texel)
         if (bias !== undefined) u.uShadowBias.value = bias
         if (soft !== undefined) u.uShadowSoft.value = soft
+        if (radius !== undefined) u.uShadowRadius.value = radius
         if (on !== undefined) u.uShadowOn.value = on ? 1 : 0
+      }
+    },
+    /** 手动调光用: 只改 PCF 采样半径, 不碰深度图 (阴影越"软", 半影越宽) */
+    setShadowRadius(r) {
+      const v = Math.max(0.4, Math.min(4.0, Number(r) || 1.4))
+      for (const mat of [petal, leaf]) {
+        if (mat.uniforms?.uShadowRadius) mat.uniforms.uShadowRadius.value = v
       }
     },
     dispose() {

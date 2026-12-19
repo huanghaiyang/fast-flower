@@ -101,6 +101,8 @@ export class FlowerScene {
       petal: { veinCount: 11 },
     })
     this.materials.setLights(this._lightDirs())
+    // 真实光照以 params.light 为准 (上面那行只是兜底默认值)
+    this.applyLighting()
 
     if (typeof location !== 'undefined') {
       const dbg = new URLSearchParams(location.search).get('debug')
@@ -194,6 +196,71 @@ export class FlowerScene {
     this.scene.add(hemi)
 
     this.lights = { key, fill, rim, hemi }
+    this._shadowDirty = true
+  }
+
+  /**
+   * 把 params.light 灌到场景灯光 + 花瓣着色器的 uniform 上。
+   * 之所以两个地方都要改: 花瓣/叶片用的是自写 ShaderMaterial, 不吃 three 的灯光,
+   * 只认 uKeyDir/uKeyColor 这些 uniform; 而花茎、地面、落瓣走的是标准材质,
+   * 认的是真 DirectionalLight。两边不同步就会出现"花瓣亮着、茎是黑的"。
+   */
+  applyLighting() {
+    const L = this.params?.light
+    if (!L || !this.lights) return
+    const { key, fill, rim, hemi } = this.lights
+    const dirOf = (azim, elev) => {
+      // 方位角 0 = 镜头正后方偏上一点 (+Z 朝观众), 顺时针为正; 高度角 0 = 水平, 90 = 顶光
+      const a = THREE.MathUtils.degToRad(azim)
+      const e = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(elev, -5, 89))
+      const r = Math.cos(e)
+      return new THREE.Vector3(Math.sin(a) * r, Math.sin(e), Math.cos(a) * r).normalize()
+    }
+    const keyDir = dirOf(L.keyAzim, L.keyElev)
+    const fillDir = dirOf(L.fillAzim, L.fillElev)
+    const rimDir = dirOf(L.rimAzim, L.rimElev)
+
+    // 位置 = 方向 × 距离 (平行光只看方向, 距离只为在视锥里放得下)
+    key.position.copy(keyDir).multiplyScalar(9)
+    fill.position.copy(fillDir).multiplyScalar(9)
+    rim.position.copy(rimDir).multiplyScalar(9)
+
+    key.color.set(L.keyColor)
+    key.intensity = L.keyIntensity
+    fill.color.set(L.fillColor)
+    fill.intensity = L.fillIntensity
+    rim.color.set(L.rimColor)
+    rim.intensity = L.rimIntensity
+    hemi.color.set(L.skyColor)
+    hemi.groundColor.set(L.groundColor)
+    hemi.intensity = L.hemiIntensity
+
+    // 着色器这一侧: 强度折进颜色里 (uniform 只收 vec3)
+    const kc = new THREE.Color(L.keyColor).multiplyScalar(L.keyIntensity / 2.35)
+    const fc = new THREE.Color(L.fillColor).multiplyScalar(L.fillIntensity * 0.78)
+    const sc = new THREE.Color(L.skyColor).multiplyScalar(0.6 * Math.min(1.6, L.hemiIntensity / 0.55))
+    const gc = new THREE.Color(L.groundColor).multiplyScalar(0.42 * Math.min(1.6, L.hemiIntensity / 0.55))
+    const rc = new THREE.Color(L.rimColor).multiplyScalar(L.rimIntensity * 0.87)
+    this.materials.setLights({
+      keyDir,
+      keyColor: kc,
+      fillDir,
+      fillColor: fc,
+      sky: sc,
+      ground: gc,
+      rim: rc,
+    })
+    this.materials.setShadowRadius?.(1.4 * (L.shadowSoft ?? 1))
+
+    // 标准材质 (茎/花蕊/地面/落瓣) 不吃我们的 uniform, 吃的是 scene.environment 这张 IBL。
+    // 不同步的话夜拍里花瓣是暗的、花茎却在发亮 —— 一眼假。这里按天光强度缩放整张 IBL。
+    if (this.scene) {
+      // 归一化到"天光 0.55 = IBL 1.0", 这样默认档的画面与之前完全一致
+      this.scene.environmentIntensity = Math.min(1.8, Math.max(0.02, (L.hemiIntensity ?? 0.55) / 0.55))
+    }
+    // 主光动了 → 自阴影的投影矩阵必须跟着重烘, 但滑杆每帧都在动,
+    // 所以只打标记, 由渲染循环每帧最多烘一次。
+    this._shadowDirty = true
   }
 
   _lightDirs() {
@@ -583,6 +650,7 @@ export class FlowerScene {
   applyLive() {
     if (!this.params) return
     this.materials.update(this.params)
+    this.applyLighting()
     const q = this.params.quality
     if (q) this.setBloom(q.bloom, q.bloomStrength, q.bloomThreshold)
   }
@@ -657,6 +725,8 @@ export class FlowerScene {
 
   rebuild(params, { frame = false, head = false } = {}) {
     this.params = params
+    // 光照可能在别处被改过 (导入 JSON / 预设), 重建立即同步一次
+    this.applyLighting()
     // 抗锯齿档位可能来自 URL (?set=quality.msaa:8) 或存档, 初始化时还没参数,
     // 这里补一次 —— 值没变时 setAA 直接返回, 不会白重建 RT
     if (params.quality) this.setAA(params.quality.msaa, params.quality.ssaa)
@@ -882,6 +952,16 @@ export class FlowerScene {
     }
 
     this._updateAnim(dt, w, deg)
+
+    // 手动调光后主光方向变了, 自阴影深度图必须重烘一次才准。
+    // 拖滑杆时每帧都在改, 而深度图是一整趟额外的几何绘制 (20 万顶点),
+    // 所以限速到 ~12Hz: 视觉上跟着走, 又不会把拖动本身卡住。
+    this._shadowAcc = (this._shadowAcc || 0) + dt
+    if (this._shadowDirty && this._shadowAcc > 0.08) {
+      this._shadowDirty = false
+      this._shadowAcc = 0
+      if (this.shadowOn) this.updateShadowMap()
+    }
 
     if (this.composerOn) this._renderBloom()
     else this.renderer.render(this.scene, this.camera)
