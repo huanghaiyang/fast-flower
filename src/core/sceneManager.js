@@ -87,6 +87,10 @@ export class FlowerScene {
     this.openPhase = 0
     this._shadowOpen = 0
     this._shadowTimer = 0
+    // 生长动画状态: 0 = 花苞刚破土, 1 = 完全开放
+    this.growT = 1
+    this._growPlaying = false
+    this._growShadow = 1
 
     this.materials = createMaterials({
       material: {
@@ -241,9 +245,12 @@ export class FlowerScene {
     this.shadowCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 10)
     this.shadowDepthMat = new THREE.MeshDepthMaterial({
       depthPacking: THREE.RGBADepthPacking,
-      // 花瓣已经是闭合壳体, 深度图只写"朝向光的那一层" —— 用 FrontSide,
-      // 否则背面壳体也会写深度, 把正面自遮挡出一条条黑线 (shadow acne)
-      side: THREE.FrontSide,
+      // 花瓣/叶片/萼片现在都是"双层壳体 + 侧壁"的闭合板。深度图如果写朝向光的那一层
+      // (FrontSide), 受光面自己和自己只差半个瓣厚 (0.0035), 深度精度和 PCF 一摊开就是
+      // 满瓣的细条纹 —— 也就是用户说的"波纹状"。改成 BackSide: 深度图记的是壳体背面,
+      // 受光面天生就比它近"一个整瓣厚", 完全不产生自遮挡条纹, 而瓣与瓣之间的真实遮挡
+      // 仍然成立 (前面那片的背面依旧挡着后一片的正面)。
+      side: THREE.BackSide,
     })
     this.shadowMatrix = new THREE.Matrix4()
     this.shadowTexel = new THREE.Vector2(1 / size, 1 / size)
@@ -281,8 +288,10 @@ export class FlowerScene {
     cam.updateMatrixWorld(true)
 
     // 正交投影下深度是线性的: 把"世界单位"的偏移量换算成 NDC, 否则偏置会大到抹平所有自阴影
-    this.shadowBiasNdc = 0.006 / (cam.far - cam.near)
-    this.shadowSoftNdc = 0.004 / (cam.far - cam.near)
+    // 深度图写背面之后, 自遮挡已经天然差了一整片瓣厚, bias 只用来吃掉量化误差,
+    // 给大了反而会把两层花瓣之间的真实缝隙照漏 (阴影"漂"在表面上方)。
+    this.shadowBiasNdc = 0.0015 / (cam.far - cam.near)
+    this.shadowSoftNdc = 0.0035 / (cam.far - cam.near)
 
     // NDC [-1,1] → 纹理 [0,1] 的偏置矩阵
     this.shadowMatrix
@@ -387,13 +396,22 @@ export class FlowerScene {
     const h = Math.max(1, Math.floor(this.host.clientHeight || 150))
     const bw = Math.max(1, w >> 2)
     const bh = Math.max(1, h >> 2)
+    const q = this.params?.quality || {}
+    this.msaaSamples = Math.max(0, Math.min(8, q.msaa ?? 4))
+    this.ssaaScale = Math.max(1, Math.min(2, q.ssaa ?? 1))
+    const rw = Math.max(1, Math.floor(w * this.ssaaScale))
+    const rh = Math.max(1, Math.floor(h * this.ssaaScale))
 
     // 关键: three 在渲染到 RT 时会关掉内建 tone mapping (只在画布上做), 所以 RT 里
     // 必须是"未映射的线性 HDR" —— 用半浮点存, 才能在合成 pass 里统一做 tone mapping。
     // 之前用 8 位 RT + 在合成里补编码, 高光被截断/地面直接烧成纯白, 整图发雾就是这么来的。
-    this.rtScene = new THREE.WebGLRenderTarget(w, h, {
+    // 抗锯齿: 画布的 antialias 完全管不到 RT, 必须在 RT 上开 MSAA (WebGL2 多重采样帧缓冲),
+    // 否则曲面轮廓、花瓣薄边全是阶梯。ssaa>1 时 RT 按倍率放大, 连着色器内部的锯齿一起压。
+    this.rtScene = new THREE.WebGLRenderTarget(rw, rh, {
       type: THREE.HalfFloatType,
       colorSpace: THREE.NoColorSpace,
+      samples: this.msaaSamples,
+      depthBuffer: true,
     })
     // 亮部/模糊都在 1/4 分辨率上做 —— 泛光本来就是低频的, 省 16 倍填充率。
     // 同样用半浮点, 否则高过 1.0 的亮部在中间缓冲里就被削平了
@@ -474,6 +492,14 @@ export class FlowerScene {
       uniforms: {
         tDiffuse: { value: null }, tBloom: { value: null }, tBg: { value: null },
         uStrength: { value: 1.0 }, uMode: { value: 0 },
+        // 后处理: 曝光 / 对比度 / 饱和度 / 暗角 / 颗粒 / 色散
+        uExposure: { value: 1.0 },
+        uContrast: { value: 1.0 },
+        uSaturation: { value: 1.0 },
+        uVignette: { value: 0.0 },
+        uGrain: { value: 0.0 },
+        uAberration: { value: 0.0 },
+        uTime: { value: 0 },
       },
       vertexShader: VS,
       fragmentShader: /* glsl */ `
@@ -482,14 +508,35 @@ export class FlowerScene {
         uniform sampler2D tBg;
         uniform float uStrength;
         uniform float uMode;
+        uniform float uExposure;
+        uniform float uContrast;
+        uniform float uSaturation;
+        uniform float uVignette;
+        uniform float uGrain;
+        uniform float uAberration;
+        uniform float uTime;
         varying vec2 vUv;
         ${TONEMAP}
+        float hash21(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
         void main() {
           // RT 里是线性 HDR; 先把渐变背景按 alpha 补上, 再统一 tone mapping + 编码
+          vec2 dir = vUv - 0.5;
+          // 边缘色散: 越到画面外围 RGB 分离越明显 (真实镜头的横向色差)
+          float ab = uAberration * dot(dir, dir) * 2.0;
           vec4 src = texture2D(tDiffuse, vUv);
+          if (ab > 0.00001) {
+            vec4 cr = texture2D(tDiffuse, vUv + dir * ab);
+            vec4 cb = texture2D(tDiffuse, vUv - dir * ab);
+            src = vec4(cr.r, src.g, cb.b, src.a);
+          }
           vec3 bg = texture2D(tBg, vUv).rgb;
-          vec3 hdr = src.rgb + bg * (1.0 - src.a);
-          vec3 glow = texture2D(tBloom, vUv).rgb * 4.0;
+          // 曝光在线性域: 与真实相机的曝光补偿等价, 高光会按 HDR 比例一起抬
+          vec3 hdr = (src.rgb + bg * (1.0 - src.a)) * uExposure;
+          vec3 glow = texture2D(tBloom, vUv).rgb * 4.0 * uExposure;
           if (uMode > 0.5) {
             if (uMode < 1.5) { gl_FragColor = vec4(hdr, 1.0); return; }
             if (uMode < 2.5) { gl_FragColor = vec4(srgbOETF(tonemapNeutral(hdr)), 1.0); return; }
@@ -500,7 +547,19 @@ export class FlowerScene {
           vec3 col = tonemapNeutral(hdr);
           // 光晕在 tone mapping 之后相加: 视觉上就是"溢出来的光", 不会把花瓣本身糊白
           col = clamp(col + glow * uStrength * 0.5, 0.0, 1.0);
-          gl_FragColor = vec4(srgbOETF(col), 1.0);
+          // 对比度围绕 0.5 灰点, 饱和度按 Rec.709 亮度插值
+          col = (col - 0.5) * uContrast + 0.5;
+          float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          col = max(mix(vec3(luma), col, uSaturation), 0.0);
+          // 暗角: 画面四角压暗, 视线自然收到花上
+          float vd = length(dir) * 1.4142;
+          float vig = smoothstep(0.35, 1.05, vd);
+          col *= mix(1.0, 1.0 - uVignette, vig);
+          col = srgbOETF(clamp(col, 0.0, 1.0));
+          // 颗粒放在编码之后 (显示空间): 顺便打散米白背景上的 8bit 色带
+          float n = hash21(vUv * vec2(1920.0, 1080.0) + fract(uTime) * 137.0) - 0.5;
+          col += n * uGrain;
+          gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
         }`,
       depthTest: false, depthWrite: false,
     })
@@ -514,6 +573,18 @@ export class FlowerScene {
       ? parseFloat(new URLSearchParams(location.search).get('bloommode') || '0')
       : 0
     if (bm) this.compMat.uniforms.uMode.value = bm
+  }
+
+  /**
+   * 只改 uniform 的参数 (颜色、散射、透明、泛光、后处理…) 走这里: 不碰几何, 不动顶点,
+   * 一帧就能看到结果。拖滑杆时如果每 80ms 重建一次 20 万顶点, 手感是"卡一下跳一格";
+   * 走这条路就是连续的。
+   */
+  applyLive() {
+    if (!this.params) return
+    this.materials.update(this.params)
+    const q = this.params.quality
+    if (q) this.setBloom(q.bloom, q.bloomStrength, q.bloomThreshold)
   }
 
   setBloom(on, strength, threshold) {
@@ -571,12 +642,24 @@ export class FlowerScene {
     this.compMat.uniforms.tBg.value = this.bgTexture || null
     this.compMat.uniforms.tBloom.value = this.rtBlurB.texture
     this.compMat.uniforms.uStrength.value = this.bloomGlow ? this.bloomStrength : 0
+    // 后处理参数每帧同步 (都是 uniform, 不触发重建)
+    const pp = this.params?.post || {}
+    this.compMat.uniforms.uExposure.value = pp.exposure ?? 1
+    this.compMat.uniforms.uContrast.value = pp.contrast ?? 1
+    this.compMat.uniforms.uSaturation.value = pp.saturation ?? 1
+    this.compMat.uniforms.uVignette.value = pp.vignette ?? 0
+    this.compMat.uniforms.uGrain.value = pp.grain ?? 0
+    this.compMat.uniforms.uAberration.value = pp.aberration ?? 0
+    this.compMat.uniforms.uTime.value = this.windTime ?? 0
     r.setRenderTarget(null)
     r.render(this.quadScene, this.quadCam)
   }
 
   rebuild(params, { frame = false, head = false } = {}) {
     this.params = params
+    // 抗锯齿档位可能来自 URL (?set=quality.msaa:8) 或存档, 初始化时还没参数,
+    // 这里补一次 —— 值没变时 setAA 直接返回, 不会白重建 RT
+    if (params.quality) this.setAA(params.quality.msaa, params.quality.ssaa)
     if (this.flower) {
       this.scene.remove(this.flower)
       this.flower.traverse((o) => {
@@ -608,11 +691,22 @@ export class FlowerScene {
     this.headInfo = hsph
       ? { center: hsph.center.clone(), radius: Math.max(0.12, hsph.radius) }
       : { center: new THREE.Vector3(0, 1, 0), radius: 0.3 }
+    // 掉瓣时间线: 每片花瓣的位姿 + 脱落顺序, 由 flowerBuilder 烘在 userData 上
+    this.headObj = headObj
+    const uu = headObj.userData || {}
+    this.shedJobs = Array.isArray(uu.shedJobs) ? uu.shedJobs : []
+    this.shedTotal = this.shedJobs.length
+    this.shedT = 0
+    this.shedSpawned = 0
+    this.shedCut = 0
+    this.materials.setShedCut(0)
     this.petalFall.setColors(
       params.material?.baseColor || '#c4245a',
       params.material?.tipColor || '#ffd7e2',
     )
 
+    // 先套用生长比例再取景: 否则花苞状态下相机按"成株"包围盒取景, 画面里只剩一个小小的点
+    this._updateGrowth(0, params.anim?.growth || {})
     if (frame) this.frame(head ? 'head' : 'all', false)
     this._emitStats()
     return built.stats
@@ -808,6 +902,39 @@ export class FlowerScene {
    * 花瓣的开合是在顶点着色器里做的, 所以静态阴影图会跟不上; 只在开合量明显变化时
    * 以 ~7Hz 重烘一次阴影, 兼顾正确性与帧率。
    */
+  _updateGrowth(dt, g) {
+    if (g.play) {
+      if (!this._growPlaying) {
+        this._growPlaying = true
+        this.growT = 0
+      }
+      const dur = Math.max(0.5, g.duration ?? 6)
+      const hold = Math.max(0, g.hold ?? 1.5)
+      this.growT += dt / dur
+      if (this.growT > 1 + hold / dur) this.growT = 0
+    } else {
+      this._growPlaying = false
+      this.growT = Math.max(0, Math.min(1, (g.progress ?? 100) / 100))
+    }
+    const p = Math.max(0, Math.min(1, this.growT))
+    const e = p * p * (3 - 2 * p)
+    const on = g.enabled !== false
+    const s = on ? 0.34 + 0.66 * e : 1
+    const f = this.flower
+    if (f && Math.abs(f.scale.x - s) > 1e-4) {
+      f.scale.setScalar(s)
+      f.updateMatrixWorld(true)
+    }
+    // 缩放会改世界位置 (影子跟着走), 明显变化时重烘一次深度图
+    this._shadowTimer += dt
+    if (Math.abs(e - this._growShadow) > 0.02 && this._shadowTimer > 0.14) {
+      this._growShadow = e
+      this._shadowTimer = 0
+      this.updateShadowMap()
+    }
+    return on ? e : 1
+  }
+
   _updateAnim(dt, wind, windDeg) {
     const a = this.params?.anim || {}
     const maxDeg = a.openAmount ?? 26
@@ -823,7 +950,10 @@ export class FlowerScene {
     // 12/s 的收敛速度 ≈ 0.1 秒到 63%, 手感上"跟着手走"但不抖
     this.openAmt += (target - this.openAmt) * Math.min(1, dt * 12)
     if (Math.abs(this.openAmt) < 1e-4) this.openAmt = 0
-    this.materials.setOpen(this.openAmt)
+    // 生长过程: 花苞阶段花瓣是收拢的, 随着整株长大再逐渐张开
+    const grow = this._updateGrowth(dt, a.growth || {})
+    const closeAmt = (1 - grow) * 0.78
+    this.materials.setOpen(this.openAmt + closeAmt)
 
     // 开合变了才需要重烘阴影 (顶点着色器的变形, 深度图不知道)
     this._shadowTimer += dt
@@ -848,6 +978,49 @@ export class FlowerScene {
         a.fallLife ?? 7,
       )
     }
+
+    // ---- 逐片掉瓣: 外层先谢, 掉完只剩花茎 ----
+    // 时间线是"每 gap 秒摘一片", 而不是按概率乱掉 —— 用户要的是"一片一片",
+    // 所以节奏必须可数: 第 k 片在 delay + k*gap 秒离开。
+    const shed = a.shed || {}
+    const total = this.shedTotal || 0
+    if (!shed.enabled) {
+      if (this.shedCut) {
+        this.shedCut = 0
+        this.shedT = 0
+        this.shedSpawned = 0
+        this.materials.setShedCut(0)
+        // 把还在空中的那几片收掉, 否则关掉开关后花头回来了、天上还飘着它的花瓣
+        this.petalFall?.clear?.()
+        if (this.headObj) this.headObj.visible = true
+      }
+    } else if (total > 0) {
+      this.shedT += dt
+      const gap = Math.max(0.03, shed.gap ?? 0.18)
+      const t0 = this.shedT - (shed.delay ?? 0.8)
+      let cut = t0 <= 0 ? 0 : Math.floor(t0 / gap)
+      if (cut > total) cut = total
+      // 只增不减: 拖动「每片间隔」时不能让时间线倒回去 —— 已经掉下去的瓣不会飞回花上,
+      // 而且倒回会让 uShedCut 变小、被 discard 的花瓣重新长出来。
+      if (cut < this.shedCut) cut = this.shedCut
+      // 新离开的每一片都在同一帧从花头"摘"到空中, 位姿完全重合, 看不出切换
+      while (this.shedSpawned < cut) {
+        const j = this.shedJobs[this.shedSpawned]
+        if (j) {
+          // 花头当前的 world 矩阵: 花瓣起飞的位置 = 它在花上的位置 (含风摆)
+          this.headObj.updateWorldMatrix(true, false)
+          fall.shedOne(j.matrix, j.len, j.wid, shed.life ?? 9, this.headObj.matrixWorld)
+        }
+        this.shedSpawned++
+      }
+      if (cut !== this.shedCut) {
+        this.shedCut = cut
+        this.materials.setShedCut(cut)
+        // 全部掉完: 连花托/副冠/花心一起收掉, 画面里只剩花茎和叶
+        if (this.headObj) this.headObj.visible = cut < total || (shed.keepHead ?? false)
+      }
+    }
+
     const windVec = new THREE.Vector3(Math.sin(windDeg), 0, Math.cos(windDeg))
     fall.update(dt, {
       windVec,
@@ -864,13 +1037,35 @@ export class FlowerScene {
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
     if (this.rtScene) {
-      this.rtScene.setSize(w, h)
+      // RT 是超采样尺寸, resize 时必须跟着倍率走, 否则窗口一变画面就被拉伸
+      const sc = this.ssaaScale || 1
+      this.rtScene.setSize(Math.max(1, Math.floor(w * sc)), Math.max(1, Math.floor(h * sc)))
       const bw = Math.max(1, Math.floor(w) >> 2)
       const bh = Math.max(1, Math.floor(h) >> 2)
       this.rtBright.setSize(bw, bh)
       this.rtBlurA.setSize(bw, bh)
       this.rtBlurB.setSize(bw, bh)
     }
+  }
+
+  /**
+   * 改抗锯齿: MSAA 采样数 / 超采样倍率都绑定在 RT 的帧缓冲上, 改完必须重建 RT。
+   * 重建只做纹理, 不动场景 (不会重建花朵几何)。
+   */
+  setAA(msaa, ssaa) {
+    const q = this.params?.quality
+    if (q) {
+      if (msaa != null) q.msaa = msaa
+      if (ssaa != null) q.ssaa = ssaa
+    }
+    const nextMsaa = Math.max(0, Math.min(8, msaa ?? this.msaaSamples ?? 4))
+    const nextSsaa = Math.max(1, Math.min(2, ssaa ?? this.ssaaScale ?? 1))
+    if (nextMsaa === this.msaaSamples && nextSsaa === this.ssaaScale) return
+    for (const rt of [this.rtScene, this.rtBright, this.rtBlurA, this.rtBlurB]) if (rt) rt.dispose()
+    for (const m of [this.brightMat, this.blurMat, this.compMat]) if (m) m.dispose()
+    this._setupBloom()
+    this.setBloom(this.params?.quality.bloom, this.params?.quality.bloomStrength, this.params?.quality.bloomThreshold)
+    this.resize()
   }
 
   dispose() {

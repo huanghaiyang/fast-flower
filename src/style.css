@@ -198,6 +198,10 @@ input[type="range"].rng::-moz-range-thumb { width: 10px; height: 10px; border-ra
 .switch.on i { background: rgba(255, 122, 158, 0.32); border-color: #b04569; }
 .switch.on i::after { transform: translateX(13px); background: #ffd6e1; }
 
+/* 视口必须明确落在第 2 列: 窄屏下侧栏改成绝对定位、脱离了栅格流, 视口会被自动
+   摆进第 1 列 (宽 0), canvas 尺寸变成 1px —— 表现就是"窗口一窄就整块黑". */
+.viewport-wrap { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; }
+
 /* -------------------------------- 跨屏 -------------------------------- */
 @media (max-width: 1180px) {
   .brand small { display: none; }

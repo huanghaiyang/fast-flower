@@ -13,6 +13,7 @@
  * 预设只覆盖"形态 + 配色", seed 与 quality 由用户自己保留 —— 换花型不会重置种子/画质。
  */
 import { PRESETS, getPreset } from './presets.js'
+import { MORPHOLOGY } from './morphology.js'
 
 export { PRESETS, getPreset }
 
@@ -48,6 +49,10 @@ export const DEFAULT_PARAMS = {
     symmetry: 0,           // >0 时把每层花瓣数强制为该值 (0 = 不限制)
     rimStart: 0.42,        // 最内层花瓣所在的相对半径; 向日葵要让开中央花盘 → 接近 1
     tilt: 0,               // 花头整体前倾 (度); 向日葵要脸朝侧前方
+    // 合瓣花冠 (桔梗/水仙): 花托沿瓣间向上长出一段筒, 把 V 形缺口接住
+    bell: { enabled: false, heightFrac: 0.5 },
+    // 副冠: 水仙那圈小杯。花被片是平的, 副冠必须是真正的杯体才认得出是水仙
+    corona: { enabled: false, height: 0.06, baseRadius: 0.018, topRadius: 0.045, color: '#f2ab12', offsetY: 0 },
   },
   petal: {
     length: 0.78,          // 花瓣长度 (世界单位, 1 ≈ 10cm)
@@ -71,7 +76,12 @@ export const DEFAULT_PARAMS = {
     keel: 0.18,            // 中肋脊
     edgeWaveZ: 0.35,       // 褶皱沿长度方向的占比
     veinCount: 11,         // 脉纹条数 (着色器)
+    serration: 0,          // 瓣缘齿裂深度 0~1 (沿瓣长做波浪边缘)
+    serrationFreq: 12,     // 齿数
+    fringe: 0,             // 瓣尖流苏切齿深度 0~1 (康乃馨/剪秋罗)
+    fringeFreq: 20,        // 流苏齿数
     thickness: 0.0085,     // 花瓣真实厚度 (双层壳体, 1 ≈ 10cm → 0.85mm)
+    edgeThickness: 0.42,   // 边缘保留的厚度比例: 0 = 刀口, 0.45 = 圆角厚边
     micro: 0.6,            // 微观起伏强度 (打碎"数学曲面"的完美高光)
     lip: 0.32,             // 边缘卷唇 (最外侧上翘, 让轮廓是弧线而不是硬边)
   },
@@ -92,6 +102,11 @@ export const DEFAULT_PARAMS = {
     leafSize: 0.55,
     leafShape: 'ovate',    // ovate | lanceolate | cordate | linear | needle
     leafArrangement: 'alternate', // alternate | opposite | whorled
+    // 叶型 (来自植物志): simple 单叶 / pinnate 羽状复叶 / ternate 二回三出复叶
+    leafType: 'simple',
+    leaflets: 7,           // 复叶的小叶数 (含顶生小叶)
+    leafSerration: 0.6,    // 叶缘锯齿深度 0~1
+    leafThickness: 0.006,  // 叶片厚度 (带侧壁的厚板)
     sepals: 5,
     sepalsSize: 0.5,
     buds: 0,
@@ -120,6 +135,12 @@ export const DEFAULT_PARAMS = {
     stemColor: '#3f7a3a',
     leafColor: '#356b35',
     leafTipColor: '#7bbf58',
+    // 次表面散射 (SSS): 光进入花瓣组织里乱走一段再从另一侧出来 —— 薄瓣的"透红"、
+    // 逆光时瓣缘发亮、背光面不死黑, 全靠这一项。scatter=0 就退回纯表面着色。
+    scatter: 0.6,           // 散射强度
+    scatterPower: 2.4,      // 前向散射的聚集度: 越大越只在"逆光且看向光源"时亮
+    scatterDepth: 0.6,      // 有效厚度: 越大透得越远、颜色越"糊" (真实花瓣约 0.2~0.4mm)
+    scatterColor: '#ff3f68',// 散射后的颜色偏移 (光在组织里被吸收后的剩余色, 通常比瓣色更红)
   },
   quality: {
     level: 'high',
@@ -139,6 +160,20 @@ export const DEFAULT_PARAMS = {
     // 顶栏「线框」按钮的 active 判定和 ToggleRow 的类型校验全错, 第一次点击等于没反应。
     wireframe: false,
     ground: true,
+    // 抗锯齿: 场景先渲到 RT, 画布的 antialias 对 RT 无效 —— 只能靠 RT 自带的 MSAA.
+    // msaa=4 是性价比拐点 (2 有明显阶梯, 8 填充率翻倍但肉眼几乎无差)
+    msaa: 4,
+    // 超采样倍率: RT 按 ssaa 倍尺寸渲染再在合成 pass 里缩回, 连着色器边缘/高光锯齿一起压掉
+    ssaa: 1.0,
+  },
+  // 后处理: 除了泛光以外的成像环节, 全部在合成 pass 里做 (线性 HDR → tonemap → 显示空间)
+  post: {
+    exposure: 1.0,     // 曝光: 进 tonemap 之前的线性增益
+    contrast: 1.06,    // 对比度 (围绕 0.5 灰点)
+    saturation: 1.04,  // 饱和度
+    vignette: 0.35,    // 暗角: 把视线收到花上
+    grain: 0.05,       // 胶片颗粒: 抹掉渐变的色带 (尤其米白背景)
+    aberration: 0.0,   // 边缘色散 (RGB 分离), 越大越"镜头感"
   },
   // 环境风与四种物性: 全部在顶点着色器里算, 不占 CPU、不影响生成速度
   wind: {
@@ -164,6 +199,23 @@ export const DEFAULT_PARAMS = {
     fallRate: 4,          // 每秒掉落片数
     fallWind: 1.0,        // 落瓣受风影响 (0 = 垂直落下)
     fallLife: 7,          // 单片存活秒数
+    // 逐片掉瓣 (凋谢): 按"外层先谢"的顺序一片一片摘下来, 掉完只剩花茎
+    shed: {
+      enabled: false,
+      delay: 0.8,         // 开始掉之前等几秒
+      gap: 0.18,          // 每片之间的间隔 (秒) —— 调大就是"慢慢谢"
+      life: 9,            // 落瓣在空中活多久
+      keepHead: false,    // 掉光后是否留下花托/花心 (false = 只剩花茎)
+    },
+    // 生长过程: 从花苞钻出来 → 茎伸长 → 花头张开。整株缩放 + 顶点开合联合实现,
+    // 全程不需要重建几何 (所以拖动进度条时是实时的, 不会卡)
+    growth: {
+      enabled: true,      // 是否让"生长进度"作用于模型
+      play: false,        // 自动循环播放
+      progress: 100,      // 手动进度 0..100 (%) 0 = 花苞刚出土, 100 = 完全开放
+      duration: 6,        // 自动播放一轮的秒数
+      hold: 1.5,          // 长到顶后停留的秒数
+    },
   },
 }
 
@@ -178,6 +230,8 @@ export function createParams(presetId = 'rose') {
 export function applyPresetToParams(params, presetId, { keepSeed = true } = {}) {
   const preset = getPreset(presetId)
   const seed = params.seed
+  // 副冠只属于水仙这类花: 切到别的物种时必须复位, 否则会带着上一朵的杯子
+  params.flower.corona = deepClone(preset.flower?.corona ?? DEFAULT_PARAMS.flower.corona)
   for (const group of ['flower', 'petal', 'center', 'stem', 'material']) {
     if (!preset[group]) continue
     for (const [k, v] of Object.entries(preset[group])) {
@@ -185,6 +239,15 @@ export function applyPresetToParams(params, presetId, { keepSeed = true } = {}) 
     }
   }
   params.preset = preset.id
+  // 叶型/叶序/锯齿/小叶数一律以植物志数据为准 —— 这几个字段是物种的硬特征,
+  // 不该由美术预设随手改。物候/配色仍然来自 preset。
+  const mo = MORPHOLOGY[preset.id]
+  if (mo) {
+    params.stem.leafType = mo.leafType
+    params.stem.leaflets = mo.leafType === 'simple' ? 1 : mo.leafType === 'ternate' ? 9 : mo.leaflets
+    params.stem.leafSerration = mo.serration
+    params.stem.leafArrangement = mo.leafArrangement
+  }
   if (keepSeed) params.seed = seed
   return params
 }

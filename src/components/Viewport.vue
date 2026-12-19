@@ -55,7 +55,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { FlowerScene } from '../core/sceneManager.js'
-import { state, sceneApi, updateStats, setWireframe } from '../store/flowerStore.js'
+import { state, sceneApi, updateStats, setWireframe, markBuildDone } from '../store/flowerStore.js'
 import { getPreset } from '../core/presets.js'
 
 const host = ref(null)
@@ -83,6 +83,10 @@ onMounted(() => {
   sceneApi.exportGLB = (name) => scene.exportGLB(name)
   sceneApi.screenshot = (name) => scene.screenshot(name)
   sceneApi.setWireframe = (mode) => scene.setWireframe(mode)
+  sceneApi.setAA = (msaa, ssaa) => scene.setAA(msaa, ssaa)
+  sceneApi.applyLive = () => scene.applyLive()
+  // 调试: 暴露 scene 实例, 便于用 CDP 直接驱动 _updateAnim 做时间线验证
+  sceneApi.scene = scene
 
   // 首帧: 直接按当前参数生成, 并自动取景
   try {
@@ -114,6 +118,7 @@ watch(() => state.rebuildVersion, () => {
       console.error(e)
     } finally {
       state.busy = false
+      markBuildDone()
     }
   }, 0))
 })
@@ -135,6 +140,12 @@ watch(() => [state.params.quality.bloom, state.params.quality.bloomStrength, sta
 // 自发光改的是 uniform (花瓣) + 标准材质 emissive (花心), 直接重走进材质更新即可
 watch(() => [state.params.material.emissive, state.params.material.emissiveColor, state.params.material.emissiveMode,
   state.params.material.centerGlow], () => {
+  if (!scene) return
+  scene.materials.update(state.params)
+})
+// 散射四项是纯 uniform: 拖滑杆不该重建几何
+watch(() => [state.params.material.scatter, state.params.material.scatterPower,
+  state.params.material.scatterDepth, state.params.material.scatterColor], () => {
   if (!scene) return
   scene.materials.update(state.params)
 })

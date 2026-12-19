@@ -11,6 +11,7 @@
 import * as THREE from 'three'
 
 const MAX = 180
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v))
 
 /** 一片薄壳: 瓣爪收窄 → 中段最宽 → 瓣尖收拢并反卷, 顶点色按 瓣基→瓣尖 渐变 */
 function buildPetalCard() {
@@ -35,10 +36,11 @@ function buildPetalCard() {
       const x = s * w * wid * tipCut
       const z = v * len
       // 纵向弓起 + 横向杯状(中线略凹) + 瓣尖反卷 + 边缘轻微波浪
+      // 杯子要收得深: 落瓣是一张薄卡, 太平了在屏幕上就是一块硬纸板
       const y = 0.032 * Math.sin(Math.PI * v)
-        - 0.026 * s * s * (0.35 + v)
-        + 0.017 * Math.pow(Math.max(0, v - 0.72) / 0.28, 2)
-        + 0.0045 * Math.sin(s * 3.1) * (0.3 + v)
+        - 0.042 * s * s * (0.35 + v)
+        + 0.022 * Math.pow(Math.max(0, v - 0.72) / 0.28, 2)
+        + 0.0065 * Math.sin(s * 3.1) * (0.3 + v)
       pos.push(x, y, z)
       uv.push(u, v)
       nrm.push(0, 1, 0)
@@ -71,12 +73,15 @@ export function createPetalFall() {
   const mat = new THREE.MeshPhysicalMaterial({
     vertexColors: true,
     side: THREE.DoubleSide,
-    roughness: 0.68,
+    roughness: 0.78,
     metalness: 0.0,
-    sheen: 0.12,
+    sheen: 0.22,
     sheenColor: new THREE.Color('#ffc9d8'),
-    sheenRoughness: 0.55,
+    sheenRoughness: 0.6,
     flatShading: false,
+    // 薄瓣对光: 一点点透明, 边缘就不会像塑料片
+    transparent: true,
+    opacity: 0.95,
   })
   const mesh = new THREE.InstancedMesh(geo, mat, MAX)
   mesh.name = 'FallingPetals'
@@ -93,6 +98,10 @@ export function createPetalFall() {
   const eul = new THREE.Euler()
   const scl = new THREE.Vector3(1, 1, 1)
   const vec = new THREE.Vector3()
+  const Q2 = new THREE.Quaternion()
+  // 落地姿态: 瓣面朝上平躺
+  const FLAT = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0))
+  const UP = new THREE.Vector3(0, 1, 0)
   const baseCol = new THREE.Color('#c4245a')
   const tipCol = new THREE.Color('#ff8fb4')
 
@@ -166,13 +175,15 @@ export function createPetalFall() {
       const f = list[i]
       f.life += dt
 
+      // 落地之后就完全冻住 (不再积分): 否则重力会把它一路按到地面以下
+      if (!f.landed) {
       // 重力 + 强阻力: 薄片终速很低, 不会像石头一样砸下来
       f.v.y -= g * dt
       const drag = Math.min(0.94, 4.2 * dt)
       f.v.multiplyScalar(1 - drag)
 
       // 横向飘摆: 每片自己一个相位, 才像纸片左右荡
-      f.phase += dt * (1.4 + f.spin.y * 0.2)
+      f.phase += dt * (1.4 + (f.spin ? f.spin.y : f.spinAng * 0.4) * 0.2)
       const flutter = Math.sin(f.phase) * 0.22
       f.v.x += (wind.x * 0.55 + flutter) * windK * dt * 2.2
       f.v.z += (wind.z * 0.55 + Math.cos(f.phase * 1.3) * 0.16) * windK * dt * 2.2
@@ -181,20 +192,39 @@ export function createPetalFall() {
       f.p.addScaledVector(f.v, dt)
 
       // 翻滚
-      f.rot.x += f.spin.x * dt
-      f.rot.y += f.spin.y * dt
-      f.rot.z += f.spin.z * dt
-      // 进入终速区之后转速降下来 (空气托着, 不再翻得那么快)
-      f.spin.multiplyScalar(1 - Math.min(0.5, dt * 0.55))
+      if (f.q0) {
+        // 从花上摘下来的那片: 角度从 0 开始累加, 起步姿态就是它在花上的姿态,
+        // 不会有"啪一下换个角度"的跳变
+        f.spinAng += dt * (1.0 + (f.spinAxis.length() - 0.6) * 0.5)
+        f.spinAxis.multiplyScalar(1 - Math.min(0.45, dt * 0.5))
+      } else {
+        f.rot.x += f.spin.x * dt
+        f.rot.y += f.spin.y * dt
+        f.rot.z += f.spin.z * dt
+        // 进入终速区之后转速降下来 (空气托着, 不再翻得那么快)
+        f.spin.multiplyScalar(1 - Math.min(0.5, dt * 0.55))
+      }
 
       // 落地: 贴地停住并缩小
       if (f.p.y <= (opts.groundY ?? 0.01)) {
-        f.p.y = opts.groundY ?? 0.01
+        const gy = opts.groundY ?? 0.01
+        f.p.y = gy
         f.landed = true
         f.v.set(0, 0, 0)
-        f.spin.set(0, 0, 0)
-        f.rot.x = -Math.PI / 2
+        if (f.q0) f.spinAxis.set(0, 0, 0)
+        else f.spin.set(0, 0, 0)
+        if (!f.q0) f.rot.x = 0
+        // 落地后往四周散开一点: 几十片全落在茎根同一个点上会堆成一坨, 看不出是"一片片掉下来的"
+        const ang = Math.random() * Math.PI * 2
+        const rr = 0.08 + Math.random() * 0.55
+        f.p.x += Math.cos(ang) * rr
+        f.p.z += Math.sin(ang) * rr
+        f.p.y = gy + Math.random() * 0.004
+        f.flatYaw = Math.random() * Math.PI * 2
+        // 落地之后不用留太久: 地面上铺满 30 多片就没法看了, 2~3 秒收掉
+        f.maxLife = Math.min(f.maxLife, f.life + 2.2 + Math.random() * 1.2)
       }
+      } // end !landed
 
       // 超时或落地一段时间后缩小消失
       const fadeStart = f.maxLife * 0.75
@@ -212,16 +242,33 @@ export function createPetalFall() {
     mesh.count = list.length
     for (let i = 0; i < list.length; i++) {
       const f = list[i]
-      eul.set(
-        f.landed ? f.rot.x : f.rot.x + Math.sin(f.phase * 1.6) * 0.55 * f.wob,
-        f.rot.y + Math.sin(f.phase * 0.8) * 0.25,
-        f.landed ? f.rot.z : f.rot.z + Math.cos(f.phase * 1.2) * 0.42 * f.wob,
-      )
-      q.setFromEuler(eul)
-      const s = f.scale * (f.scaleK ?? 1)
-      scl.set(s * f.widthK, s, s)
-      m4.compose(f.p, q, scl)
-      mesh.setMatrixAt(i, m4)
+      const k = f.scaleK ?? 1
+      if (f.q0) {
+        // 摘下来的花瓣: 用自身四元数 × 自转; 落地后平躺
+        if (f.landed) {
+          // 卡片本来就是"躺在 XZ 平面"上的 (x=宽, z=长, y=起伏),
+          // 所以落地只需要绕竖轴随机转一下; 千万别再绕 X 转 -90°, 那样花瓣会立起来
+          q.setFromAxisAngle(UP, f.flatYaw ?? 0)
+          scl.set(f.sx * k, f.sy * k, f.sz * k)
+        } else {
+          Q2.setFromAxisAngle(f.spinAxis.clone().normalize(), f.spinAng)
+          q.copy(f.q0).multiply(Q2)
+          scl.set(f.sx * k, f.sy * k, f.sz * k)
+        }
+        m4.compose(f.p, q, scl)
+        mesh.setMatrixAt(i, m4)
+      } else {
+        eul.set(
+          f.landed ? f.rot.x : f.rot.x + Math.sin(f.phase * 1.6) * 0.55 * f.wob,
+          f.rot.y + Math.sin(f.phase * 0.8) * 0.25,
+          f.landed ? f.rot.z : f.rot.z + Math.cos(f.phase * 1.2) * 0.42 * f.wob,
+        )
+        q.setFromEuler(eul)
+        const s = f.scale * k
+        scl.set(s * f.widthK, s, s)
+        m4.compose(f.p, q, scl)
+        mesh.setMatrixAt(i, m4)
+      }
       const t = f.tint ?? 1
       const ca = mesh.instanceColor.array
       ca[i * 3] = t
@@ -241,6 +288,64 @@ export function createPetalFall() {
     }
   }
 
+  /**
+   * 从花头上"摘"下一片: 用这片花瓣构建时的真实位姿出生, 掉落的瞬间和留在花上的
+   * 那片完全重合, 看不出是换了一个模型 —— 这是"一片一片掉"能成立的前提。
+   * @param matrix 花瓣构建时的矩阵 (含缩放)
+   * @param len/wid 花瓣实际长宽, 用来把卡片缩放到同一尺寸
+   */
+  function shedOne(matrix, len, wid, life = 9, world = null) {
+    if (list.length >= MAX) return
+    const p = new THREE.Vector3()
+    const q0 = new THREE.Quaternion()
+    const s = new THREE.Vector3()
+    matrix.decompose(p, q0, s)
+    // 花瓣矩阵是"相对花头"的, 花头在世界里还有位置/风摆 —— 不乘这一步,
+    // 摘下来的花瓣会从花头上瞬移到地面附近, 看起来像凭空冒出。
+    if (world) {
+      const wq = new THREE.Quaternion()
+      const ws = new THREE.Vector3()
+      const wp = new THREE.Vector3()
+      world.decompose(wp, wq, ws)
+      p.applyMatrix4(world)
+      q0.premultiply(wq)
+    }
+    // 卡片尺寸: 尺寸按"花瓣世界长度"折算, 再打 0.35 的折扣 ——
+    // 花上那片是卷曲杯状的, 摊平之后视觉上会大一圈, 照原尺寸放出来能盖住半个画面。
+    const sLen = Math.max(0.03, Math.abs(len))
+    const sWid = Math.max(0.01, Math.abs(wid))
+    const k = (sLen / 0.185) * 0.35
+    const asp = clamp(sWid / sLen / 1.06, 0.5, 1.6)
+    const sx = k * asp
+    const sz = k
+    const sy = (sx + sz) * 0.5
+    list.push({
+      p,
+      v: new THREE.Vector3(
+        (Math.random() - 0.5) * 0.05,
+        -0.015 - Math.random() * 0.03,
+        (Math.random() - 0.5) * 0.05,
+      ),
+      q0,
+      spinAxis: new THREE.Vector3(
+        (Math.random() - 0.5) * 2.4,
+        (Math.random() - 0.5) * 2.0,
+        (Math.random() - 0.5) * 2.4,
+      ),
+      spinAng: 0,
+      phase: Math.random() * 6.28,
+      life: 0,
+      maxLife: life * (0.85 + Math.random() * 0.4),
+      sx,
+      sy,
+      sz,
+      wob: 0.35 + Math.random() * 0.5,
+      tint: 0.9 + Math.random() * 0.2,
+      tintB: 0.96 + Math.random() * 0.08,
+      landed: false,
+    })
+  }
+
   function clear() {
     list.length = 0
     mesh.count = 0
@@ -248,5 +353,14 @@ export function createPetalFall() {
 
   setColors('#c4245a', '#ff8fb4')
 
-  return { mesh, update, emit, spawn, clear, setColors, get count() { return list.length } }
+  return {
+    mesh,
+    update,
+    emit,
+    spawn,
+    shedOne,
+    clear,
+    setColors,
+    get count() { return list.length },
+  }
 }

@@ -46,9 +46,18 @@ const p = computed(() => state.params)
 const sidebarOpen = ref(true)
 const presetLabel = computed(() => (state.presetId === 'custom' ? '随机花' : getPreset(state.presetId).name))
 
-/** 侧栏里任何原生控件的 input/change 都触发防抖重建 —— 不需要每个面板单独接线 */
+/**
+ * 侧栏里任何原生控件的 input/change 都触发重建 —— 不需要每个面板单独接线。
+ * 例外: 带 data-live 的区块 (后处理 / 抗锯齿 / 散射) 只改 uniform, 直接 applyLive,
+ * 不重建几何 —— 20 万顶点重建一次 300~600ms, 拖一根滑杆就等于卡死。
+ */
 function onParamInput(e) {
   if (e.target && e.target.type === 'file') return
+  const live = e.target && e.target.closest && e.target.closest('[data-live]')
+  if (live) {
+    sceneApi.applyLive?.()
+    return
+  }
   requestRebuild('none', 80)
 }
 

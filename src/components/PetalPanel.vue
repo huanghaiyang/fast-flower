@@ -26,6 +26,7 @@
 
   <Section title="厚度与微观" hint="Shell / Micro">
     <SliderRow label="花瓣厚度" v-model="p.thickness" :min="0" :max="0.03" :step="0.0005" hint="双层壳体厚度 (世界单位, 1 ≈ 10cm)。0.0085 ≈ 0.85mm; 0 = 单层薄片" />
+    <SliderRow label="边缘厚度" v-model="p.edgeThickness" :min="0.02" :max="0.95" :step="0.01" hint="边缘保留的厚度比例: 0 = 刀口 (两壳在边缘收成一条线), 0.45 = 圆角厚边 —— 逆光时轮廓上那条亮带就是它" />
     <SliderRow label="微观起伏" v-model="p.micro" :min="0" :max="2" :step="0.05" hint="高频微小位移, 用来打碎完美的数学高光; 太大花瓣会变毛糙" />
   </Section>
 
@@ -35,6 +36,13 @@
     <SliderRow label="逐瓣随机" v-model="p.ruffleVar" :min="0" :max="1" :step="0.01" hint="每片花瓣的褶皱相位与幅度随机量, 避免整朵花同频" />
     <SliderRow label="褶皱纵深" v-model="p.edgeWaveZ" :min="0" :max="1" :step="0.01" hint="褶皱同时推动长度方向的比例; 越大边缘越像真实的荷叶边" />
     <SliderRow label="脉纹条数" v-model="p.veinCount" :min="2" :max="18" :step="1" hint="着色器程序化脉纹的主脉条数 (不增加几何)" />
+  </Section>
+
+  <Section title="瓣缘齿裂" hint="Fringe / Serration">
+    <SliderRow label="流苏深度" v-model="p.fringe" :min="0" :max="1" :step="0.01" hint="瓣尖边缘剪成三角齿的深度 —— 康乃馨、剪秋罗的流苏瓣缘就靠它; 0 = 光边" />
+    <SliderRow label="流苏齿数" v-model="p.fringeFreq" :min="4" :max="48" :step="1" hint="沿瓣宽的齿数; 24 左右接近石竹类的细密流苏" />
+    <SliderRow label="边缘锯齿" v-model="p.serration" :min="0" :max="1" :step="0.01" hint="沿瓣长的波浪边缘 (整片轮廓收放)" />
+    <SliderRow label="锯齿齿数" v-model="p.serrationFreq" :min="3" :max="30" :step="1" hint="沿瓣长的齿数" />
   </Section>
 </template>
 

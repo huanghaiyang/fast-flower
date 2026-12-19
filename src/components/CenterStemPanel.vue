@@ -19,6 +19,10 @@
     <SliderRow label="叶片大小" v-model="s.leafSize" :min="0.2" :max="1.4" :step="0.01" hint="叶长; 叶片复用花瓣曲面算法 (带中肋与卷曲)" />
     <SelectRow label="叶片形状" v-model="s.leafShape" :options="leafShapes" hint="卵形 (玫瑰/山茶) / 披针形 (百合) / 心形 (向日葵) / 线形 (郁金香/菊花) / 针形" />
     <SelectRow label="叶片排列" v-model="s.leafArrangement" :options="leafArrangements" hint="互生 (逐片错开) / 对生 (两两相对) / 轮生 (三片一圈)" />
+    <SelectRow label="叶型" v-model="s.leafType" :options="leafTypes" hint="简单叶 / 羽状复叶 (玫瑰 5~9 小叶) / 二回三出复叶 (牡丹、大丽花 9 小叶) —— 由植物志数据决定, 复叶会生成叶轴" />
+    <SliderRow label="小叶数" v-model="s.leaflets" :min="3" :max="11" :step="2" hint="复叶的小叶数 (含顶生小叶), 只在复叶时生效" />
+    <SliderRow label="叶缘锯齿" v-model="s.leafSerration" :min="0" :max="1" :step="0.01" hint="0 = 全缘 (莲/百合), 1 = 锐锯齿 (玫瑰/樱花)" />
+    <SliderRow label="叶片厚度" v-model="s.leafThickness" :min="0.001" :max="0.02" :step="0.0005" hint="叶片是有侧壁的厚板, 侧看能看到叶缘厚度" />
     <SliderRow label="萼片数量" v-model="s.sepals" :min="0" :max="8" :step="1" hint="花托下方的一圈绿色萼片" />
     <SliderRow label="萼片大小" v-model="s.sepalsSize" :min="0.1" :max="0.9" :step="0.01" hint="萼片长度" />
     <SliderRow label="侧生花苞" v-model="s.buds" :min="0" :max="2" :step="1" hint="花茎侧面再长出 1~2 个未开放的小花苞" />
@@ -60,5 +64,11 @@ const leafArrangements = [
   { value: 'alternate', label: '互生 alternate' },
   { value: 'opposite', label: '对生 opposite' },
   { value: 'whorled', label: '轮生 whorled' },
+]
+
+const leafTypes = [
+  { value: 'simple', label: '单叶 simple' },
+  { value: 'pinnate', label: '羽状复叶 pinnate' },
+  { value: 'ternate', label: '二回三出复叶 ternate' },
 ]
 </script>

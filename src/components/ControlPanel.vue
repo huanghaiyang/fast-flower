@@ -1,6 +1,7 @@
 <template>
   <div class="control-panel">
     <PresetPanel />
+    <MorphologyPanel />
     <FlowerPanel />
     <PetalPanel />
     <CenterStemPanel />
@@ -8,6 +9,7 @@
     <WindPanel />
     <AnimPanel />
     <QualityPanel />
+    <PostPanel />
     <ExportPanel />
     <div class="foot-note">
       花瓣曲面 = 轮廓曲线 + 横向杯状 + 纵向弓弯 + 边缘褶皱 + 扭转 + 反卷,
@@ -18,13 +20,15 @@
 
 <script setup>
 import PresetPanel from './PresetPanel.vue'
+import MorphologyPanel from './MorphologyPanel.vue'
 import FlowerPanel from './FlowerPanel.vue'
 import PetalPanel from './PetalPanel.vue'
 import CenterStemPanel from './CenterStemPanel.vue'
 import MaterialPanel from './MaterialPanel.vue'
 import WindPanel from './WindPanel.vue'
-  import AnimPanel from './AnimPanel.vue'
+import AnimPanel from './AnimPanel.vue'
 import QualityPanel from './QualityPanel.vue'
+import PostPanel from './PostPanel.vue'
 import ExportPanel from './ExportPanel.vue'
 </script>
 

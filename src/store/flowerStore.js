@@ -26,10 +26,33 @@ function loadSaved() {
   }
 }
 
+/**
+ * 深合并: 以当前默认参数为底, 把存档盖上去。
+ * 存档是"上一次打开时的 schema", 而代码一直在加字段 (flower.bell / anim.shed / corona ...)。
+ * 直接拿旧对象当 params 用, 面板一读 anim.shed.enabled 就会炸 (undefined.enabled),
+ * 整个应用白屏 + Vite 报错浮层 —— 这就是"进不去"的根因。
+ * 数组按值整体替换, 不做逐项合并。
+ */
+function deepMerge(base, patch) {
+  if (Array.isArray(base)) return Array.isArray(patch) ? patch.slice() : base
+  if (!base || typeof base !== 'object') {
+    return patch === undefined ? base : patch
+  }
+  if (!patch || typeof patch !== 'object') return base
+  const out = { ...base }
+  for (const k of Object.keys(patch)) {
+    out[k] = k in base ? deepMerge(base[k], patch[k]) : patch[k]
+  }
+  return out
+}
+
 const fresh = typeof location !== 'undefined' && new URLSearchParams(location.search).has('fresh')
 // ?preset=lily 直接以某个预设启动 (调试与分享用)
 const forcedPreset = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('preset') : null
-const initial = forcedPreset ? createParams(forcedPreset) : (!fresh && loadSaved()) || createParams('rose')
+const savedParams = fresh ? null : loadSaved()
+const initial = forcedPreset
+  ? createParams(forcedPreset)
+  : (savedParams ? deepMerge(createParams(savedParams.preset || 'rose'), savedParams) : createParams('rose'))
 // 调试入口: ?veins=0 关掉脉纹, 用来区分"脉纹图案"和"几何/光照问题"
 if (typeof location !== 'undefined') {
   const q = new URLSearchParams(location.search)
@@ -72,6 +95,8 @@ export const sceneApi = {
   exportGLB: null,
   screenshot: null,
   setWireframe: null,
+  setAA: null,
+  applyLive: null,
 }
 
 let rebuildTimer = 0
@@ -87,17 +112,30 @@ function saveSoon() {
 }
 
 /**
- * 请求重建 (防抖)。
+ * 请求重建 (防抖 + 冷却节流)。
+ * 只防抖是不够的: 标准档重建一次 300~600ms, 拖滑杆时 80ms 就发一次,
+ * 队列还没消化完又来一个, 界面会一路卡死。所以再加一层"最小间隔"——
+ * 上一次真的构建完之前, 新的请求只保留最后一次 (合并), 等冷却结束再发。
  * @param {'none'|'all'|'head'} frameMode 重建完成后是否取景
  * @param {number} delay 防抖毫秒
  */
+export const THROTTLE = { minGap: 130, lastBuildAt: 0, pending: 0 }
+
+/** Viewport 每次构建结束调一次, 用来算冷却 */
+export function markBuildDone() {
+  THROTTLE.lastBuildAt = performance.now()
+}
+
 export function requestRebuild(frameMode = 'none', delay = 70) {
   if (frameMode !== 'none') state.frameMode = frameMode
   clearTimeout(rebuildTimer)
+  // 距离上次构建结束还差多少才能再建
+  const since = performance.now() - THROTTLE.lastBuildAt
+  const wait = Math.max(delay, THROTTLE.minGap - since)
   rebuildTimer = setTimeout(() => {
     state.rebuildVersion++
     saveSoon()
-  }, delay)
+  }, wait)
 }
 
 export function rebuildNow(frameMode = 'none') {
@@ -228,7 +266,8 @@ export function importJSON(text) {
   try {
     const p = JSON.parse(text)
     if (!p.flower || !p.petal) throw new Error('缺少 flower/petal 字段')
-    state.params = p
+    // 同 loadSaved: 导入的 JSON 可能是旧版本, 缺的字段用默认值补齐
+    state.params = deepMerge(createParams(p.preset || 'rose'), p)
     state.presetId = p.preset || 'custom'
     rebuildNow('all')
     return true

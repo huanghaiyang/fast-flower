@@ -29,6 +29,20 @@ const smoothstep = (a, b, x) => {
 const lerp = (a, b, t) => a + (b - a) * t
 
 /**
+ * C2 幂核。
+ * 直接对 |u| 取非整数次幂是建模里的老陷阱: 指数 < 2 时 |u|^e 在 u=0 处二阶导
+ * 发散 (f'' ∝ |u|^(e-2) → ∞), 曲率无穷大 —— 中肋与反卷的起点就会压成一条
+ * 无限尖的棱, 高光在那里收成一根亮丝, 而且无论怎么平滑法线都抹不掉。
+ * 先过一道 smoothstep(0,1,t)(近 0 处 ≈ 3t²)再取幂, 近 0 处等价于 t^(2e),
+ * 二阶导连续、曲率为 0, 中肋是一道柔和的缓脊; 中远段形状与原曲线基本一致。
+ */
+function c2pow(t, e) {
+  const x = clamp(t, 0, 1)
+  const s = x * x * (3 - 2 * x)
+  return Math.pow(s, e)
+}
+
+/**
  * 半宽轮廓: 返回 [0.012, 1.6] 的相对半宽。
  * peak 之前用 sin 上升, 之后按 tipShape 决定收窄速率:
  *   point   —— 收得快, 形成尖瓣 (百合/荷花)
@@ -126,9 +140,18 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
   const shade = vary.shade ?? 1
   const tintColor = new THREE.Color(tint * shade, tint * shade, tint * shade)
 
-  // 厚度: 0 = 单层薄片 (旧行为), >0 = 双层壳体 + 圆角边缘
+  // 厚度: 0 = 单层薄片 (旧行为), >0 = 双层壳体 + 侧壁 (真正有厚度的板)
   const thickness = Math.max(0, p.thickness ?? 0.008)
-  const rimW = Math.max(0.0025, thickness * 2.4)
+  const rimW = Math.max(0.0012, thickness * 0.9)
+  // 边缘保留的厚度比例: 0 = 刀片 (两壳在边缘收敛到一点, 侧看是一条线),
+  // 0.4~0.6 = 圆角厚边 —— 逆光时轮廓上会有一条亮带, 这是"花瓣有肉"最直接的证据
+  const edgeK = clamp(p.edgeThickness ?? 0.42, 0.02, 0.95)
+  // 叶缘锯齿: 沿着叶长做三角波, 只在边缘收缩宽度 → 出现真实的齿
+  const serr = Math.max(0, p.serration ?? 0)
+  const serrFreq = Math.max(2, p.serrationFreq ?? 11)
+  // 瓣缘流苏 (康乃馨/剪秋罗): 齿在"瓣尖边缘"上, 沿宽度方向切, 与叶缘锯齿是两件事
+  const fringe = Math.max(0, p.fringe ?? 0)
+  const fringeFreq = Math.max(3, p.fringeFreq ?? 20)
 
   const vCount = (uSeg + 1) * (vSeg + 1)
   const midPos = new Float32Array(vCount * 3) // 中面 (未偏移)
@@ -143,9 +166,35 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
   let uptr = 0 // uv 是 vec2, 必须单独计数 —— 之前误用 ptr 导致 UV 全错位
   let iptr = 0
   let vIdx = 0
+  // 横向各项只与 u 有关, 先按 i 预算一遍 —— 否则每个顶点都要重算 4 次 pow/exp,
+  // 74×108 的细分下光这一块就是几十万次超越函数调用 (构建耗时的大头)。
+  const uCol = new Float32Array(uSeg + 1)
+  const uuCol = new Float32Array(uSeg + 1)
+  const cupCol = new Float32Array(uSeg + 1)
+  const lipCol = new Float32Array(uSeg + 1)
+  const keelCol = new Float32Array(uSeg + 1)
+  const refCol = new Float32Array(uSeg + 1)
+  const waveCol = new Float32Array(uSeg + 1)
+  for (let i = 0; i <= uSeg; i++) {
+    const u = (i / uSeg) * 2 - 1
+    const au = Math.abs(u)
+    uCol[i] = u
+    uuCol[i] = u * (u >= 0 ? 1 + asym * 0.5 : 1 - asym * 0.5)
+    cupCol[i] = c2pow(au, 1.35)
+    lipCol[i] = Math.pow(au, 4.0)
+    keelCol[i] = Math.exp(-Math.pow(au / 0.33, 2))
+    refCol[i] = c2pow(au, 2.2)
+    waveCol[i] = Math.sin(u * 2.7 + phase * 0.6)
+  }
+
   for (let j = 0; j <= vSeg; j++) {
     const v = j / vSeg
-    const halfW = 0.5 * width * widthProfile(v, p)
+    let halfW = 0.5 * width * widthProfile(v, p)
+    // 锯齿: 齿尖 = 原宽度, 齿凹 = 收进去 (三角波, 比正弦更像锯齿)
+    if (serr > 0.001) {
+      const tooth = Math.abs(((v * serrFreq) % 1) * 2 - 1)
+      halfW *= 1 - serr * 0.18 * (1 - tooth)
+    }
     const vLen = v * length
 
     // 杯状/反卷随长度增强, 基部收在花托里, 不做夸张弯曲
@@ -156,8 +205,8 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
     const sa = Math.sin(twistAngle)
 
     for (let i = 0; i <= uSeg; i++) {
-      const u = (i / uSeg) * 2 - 1
-      const uu = u * (u >= 0 ? 1 + asym * 0.5 : 1 - asym * 0.5)
+      const u = uCol[i]
+      const uu = uuCol[i]
 
       let x = uu * halfW
       let y = 0
@@ -166,14 +215,14 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
       const au = Math.abs(u)
 
       // 1) 横向截面: 整片宽度的圆弧 (不是"平板 + 翘边"), 边缘再卷一道唇
-      //    用 au^1.35 而不是 au^1.7: 曲率分布到全宽, 截面才像真实花瓣的弧面
-      y += cup * Math.pow(au, 1.35) * width * 0.55 * cupGate
+      //    用 C2 幂核而不是 au^1.35: 后者在中线处曲率发散, 会留下一条亮棱
+      y += cup * cupCol[i] * width * 0.55 * cupGate
       // 边缘卷唇: 最外侧 25% 快速上翘, 轮廓不再是"一刀切"的硬边
-      y += lip * Math.pow(au, 4.0) * width * 0.5 * smoothstep(0.12, 0.55, v) * cupGate
+      y += lip * lipCol[i] * width * 0.5 * smoothstep(0.12, 0.55, v) * cupGate
       // 横向的非对称起伏: 截面不能是 |u| 的纯函数, 否则像机器折出来的
-      y += 0.028 * width * Math.sin(u * 2.7 + phase * 0.6) * smoothstep(0.1, 0.45, v)
+      y += 0.028 * width * waveCol[i] * smoothstep(0.1, 0.45, v)
       // 中肋: 用高斯脊代替 (1-|u|)^3 的尖角 —— 后者会在瓣面正中压出一条黑缝
-      y -= keel * width * 0.3 * Math.exp(-Math.pow(au / 0.33, 2)) * smoothstep(0.02, 0.2, v)
+      y -= keel * width * 0.3 * keelCol[i] * smoothstep(0.02, 0.2, v)
       y += plump * width * 0.22 * (1 - u * u) * Math.sin(Math.PI * v)
 
       // 2) 纵向: 中段弓弯 + 尖端下垂
@@ -181,7 +230,7 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
       y -= droop * length * v * v
 
       // 3) 边缘反卷: 只在 |u| 大、v 大处生效, 让外瓣自然外翻/内扣
-      y -= reflex * length * Math.pow(au, 2.2) * outerGate
+      y -= reflex * length * refCol[i] * outerGate
 
       // 4) 褶皱: 两组不同频率的正弦叠加, 同时推动 y 与 z, 边缘才有"多余面料"
       if (ruffle > 0.0001) {
@@ -189,10 +238,24 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
           Math.sin(v * p.ruffleFreq * TAU + phase + u * 0.85) +
           0.35 * Math.sin(v * p.ruffleFreq * TAU * 2.13 + phase * 1.7 + u * 1.6)
         const edge = Math.pow(au, 1.55)
-        const taper = smoothstep(0.08, 0.72, v)
+        // 褶皱在基部与瓣尖都要收: 基部收是为了贴住花托, 尖端收是因为那里曲面宽度
+        // 趋于 0, 同样的振幅会把边缘折成一个薄片尖刺 (轮廓上一根根"毛刺")。
+        const taper = smoothstep(0.08, 0.5, v) * (1 - smoothstep(0.84, 1.0, v))
         y += wave * ruffle * length * 0.34 * edge * taper
         z += wave * ruffle * length * p.edgeWaveZ * 0.32 * edge * taper
         x += Math.sign(u) * wave * ruffle * length * 0.05 * edge * taper
+      }
+
+      // 4.5) 瓣缘流苏: 只在靠近瓣尖的一段把边界"剪"成三角齿, 齿长带随机
+      if (fringe > 0.001) {
+        const tipGate = smoothstep(0.5, 1.0, v)
+        const s = (u * 0.5 + 0.5) * fringeFreq
+        const tooth = Math.abs((s % 1) * 2 - 1) // 1 = 齿尖, 0 = 齿缝底
+        const ti = Math.floor(s)
+        const jit = 0.6 + 0.5 * (0.5 + 0.5 * Math.sin(ti * 12.9898))
+        const cut = (1 - tooth) * jit
+        z -= fringe * length * 0.19 * tipGate * cut
+        x *= 1 - fringe * 0.11 * tipGate * cut
       }
 
       // 5) 扭转: 绕长轴旋转截面 (先绕 z 轴)
@@ -222,11 +285,16 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
       midPos[o] = x
       midPos[o + 1] = y
       midPos[o + 2] = z
-      // 半厚度: 离边缘 rimW 以内按圆弧收敛到 0 —— 截面是透镜形, 边缘是圆角
+      // 半厚度: 离边缘 rimW 以内走"圆弧收圆", 圆弧半径≈半个瓣厚。
+      // 关键是这个截面必须是圆角而不是一条竖直的窄台面: 台面与瓣面之间是硬折痕,
+      // 折痕就是那条怎么都去不掉的亮边。圆弧在边缘处的切线是水平的, 上下两壳
+      // 相切闭合, 边缘只剩一道很细的柔和高光。
       if (thickness > 0.0001) {
         const dEdge = Math.min((1 - au) * halfW, Math.min(v, 1 - v) * length)
         const dn = clamp(dEdge / rimW, 0, 1)
-        halfT[vIdx] = 0.5 * thickness * Math.sqrt(Math.max(0, 1 - (1 - dn) * (1 - dn)))
+        const arc = Math.sqrt(Math.max(0, 1 - (1 - dn) * (1 - dn)))
+        const floorK = edgeK * 0.12
+        halfT[vIdx] = 0.5 * thickness * (floorK + (1 - floorK) * arc)
       }
       uvs[uptr] = i / uSeg
       uvs[uptr + 1] = v
@@ -281,12 +349,77 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
   /* ---------- 壳体组装: 中面 → 上下两层 (+ 圆角边缘由 halfT 收敛实现) ---------- */
   // 先在中面上算一次顶点法线, 沿法线一上一下偏移就是真实的"有厚度的花瓣"。
   // 之前是单层零厚度曲面, 侧看是一条刀片, 近看必然"假"。
+  //
+  // ★ 偏移量必须受"局部网格尺度"约束: 瓣尖、卷唇这些地方曲率半径会小于半个瓣厚,
+  //   两层壳体在那一小片里互相穿过, 屏幕上就是一块块碎裂的亮斑 / 头发丝一样的亮纹
+  //   —— 这正是"建模出现波纹状"的根。按相邻顶点间距给 halfT 上一道闸门即可。
+  if (thickness > 0.0001) {
+    const stride = uSeg + 1
+    for (let j = 0; j <= vSeg; j++) {
+      for (let i = 0; i <= uSeg; i++) {
+        const k = j * stride + i
+        const ax = midPos[k * 3]
+        const ay = midPos[k * 3 + 1]
+        const az = midPos[k * 3 + 2]
+        let minD2 = Infinity
+        const probe = (ii, jj) => {
+          if (ii < 0 || ii > uSeg || jj < 0 || jj > vSeg) return
+          const q = jj * stride + ii
+          const dx = midPos[q * 3] - ax
+          const dy = midPos[q * 3 + 1] - ay
+          const dz = midPos[q * 3 + 2] - az
+          const d2 = dx * dx + dy * dy + dz * dz
+          if (d2 > 1e-12 && d2 < minD2) minD2 = d2
+        }
+        probe(i - 1, j); probe(i + 1, j); probe(i, j - 1); probe(i, j + 1)
+        if (isFinite(minD2)) {
+          const cap = Math.sqrt(minD2) * 0.42
+          if (halfT[k] > cap) halfT[k] = cap
+        }
+      }
+    }
+  }
+
   const midGeo = new THREE.BufferGeometry()
   midGeo.setAttribute('position', new THREE.BufferAttribute(midPos, 3))
   midGeo.setIndex(new THREE.BufferAttribute(indices, 1))
   midGeo.computeVertexNormals()
   const nMid = midGeo.getAttribute('normal').array
   midGeo.dispose()
+
+  // ★ 偏移用的法线必须先抹平一道。
+  //   花瓣中肋(riffle/keel)与瓣缘反卷都是 C1 断开的"折痕": 折痕两侧的法线突变,
+  //   上下两层壳沿各自法线偏移后会在折痕处张开一条缝 —— 屏幕上就是许多根细长的
+  //   亮片/亮丝, 看着像模型"开裂"。把法线在 4 邻域上做两轮平滑, 折痕变成圆角,
+  //   偏移场连续, 缝就没了。
+  if (thickness > 0.0001) {
+    const stride = uSeg + 1
+    const tmp = new Float32Array(nMid.length)
+    for (let pass = 0; pass < 2; pass++) {
+      for (let j = 0; j <= vSeg; j++) {
+        for (let i = 0; i <= uSeg; i++) {
+          const k = j * stride + i
+          let sx = nMid[k * 3] * 2
+          let sy = nMid[k * 3 + 1] * 2
+          let sz = nMid[k * 3 + 2] * 2
+          let wsum = 2
+          const add = (ii, jj) => {
+            if (ii < 0 || ii > uSeg || jj < 0 || jj > vSeg) return
+            const q = jj * stride + ii
+            sx += nMid[q * 3]; sy += nMid[q * 3 + 1]; sz += nMid[q * 3 + 2]
+            wsum += 1
+          }
+          add(i - 1, j); add(i + 1, j); add(i, j - 1); add(i, j + 1)
+          const inv = 1 / Math.max(1e-6, Math.hypot(sx, sy, sz))
+          tmp[k * 3] = sx * inv
+          tmp[k * 3 + 1] = sy * inv
+          tmp[k * 3 + 2] = sz * inv
+          void wsum
+        }
+      }
+      nMid.set(tmp)
+    }
+  }
 
   const layers = thickness > 0.0001 ? 2 : 1
   const total = layers * vCount
@@ -337,17 +470,36 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
     }
   }
 
-  const outIdx = new Uint32Array(indices.length * layers)
-  outIdx.set(indices, 0)
+  const idxList = []
+  for (let i = 0; i < indices.length; i++) idxList.push(indices[i])
   if (layers === 2) {
     // 下层的绕序必须反转, 否则闭合壳体的朝向是错的
     for (let i = 0; i < indices.length; i += 3) {
-      const base = indices.length + i
-      outIdx[base] = indices[i] + vCount
-      outIdx[base + 1] = indices[i + 2] + vCount
-      outIdx[base + 2] = indices[i + 1] + vCount
+      idxList.push(indices[i] + vCount, indices[i + 2] + vCount, indices[i + 1] + vCount)
+    }
+    // 侧壁: 把上下两壳的边界环缝起来。没有它, 双层壳体其实是一个"开口信封" ——
+    // 掠射角上能透过缝看到背面, 轮廓就成了一条硬线, 厚度白加了。
+    const rowStride = uSeg + 1
+    const quad = (ta, tb) => {
+      const A = ta
+      const B = tb
+      const C = tb + vCount
+      const D = ta + vCount
+      idxList.push(A, B, C, A, C, D)
+    }
+    for (let j = 0; j < vSeg; j++) {
+      const a = j * rowStride
+      const b = (j + 1) * rowStride
+      quad(a, b) // 左边缘 i = 0
+      quad(a + uSeg, b + uSeg) // 右边缘
+    }
+    const last = vSeg * rowStride
+    for (let i = 0; i < uSeg; i++) {
+      quad(i, i + 1) // 基部 j = 0
+      quad(last + i, last + i + 1) // 瓣尖 j = vSeg
     }
   }
+  const outIdx = new Uint32Array(idxList)
 
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
@@ -356,6 +508,9 @@ export function buildPetalGeometry(p, seg, vary = {}, pal = {}, tag = {}) {
   geo.setAttribute('aPetal', new THREE.BufferAttribute(petalOut, 3))
   // 光追遮蔽: 默认全亮 (=1), 由 flowerBuilder 在构建后烘进真实值
   geo.setAttribute('aAO', new THREE.BufferAttribute(new Float32Array(positions.length / 3).fill(1), 1))
+  // 逐瓣编号: 顶花落瓣时片选要"整片整片地掉", 只能在顶点上带一个瓣号,
+  // 合并成一个 mesh 之后仍然能按片丢弃 (改成花瓣号 → 丢弃顺序号的映射后重写)
+  geo.setAttribute('aPetalId', new THREE.BufferAttribute(new Float32Array(positions.length / 3).fill(vary.id ?? -1), 1))
   geo.setIndex(new THREE.BufferAttribute(outIdx, 1))
   geo.computeVertexNormals()
   geo.computeBoundingSphere()
@@ -386,10 +541,15 @@ export function buildLeafGeometry(size, opts = {}) {
     ruffleVar: 0.3,
     asym: 0.04,
     plump: 0.06,
-    keel: 0.42,
+    keel: opts.keel ?? 0.42,
     edgeWaveZ: 0.15,
     veinCount: 3,
-    thickness: opts.thickness ?? size * 0.016,
+    // 叶片的厚度由调用方给 (真实叶片 0.2~0.5mm, 但完全按比例做会看不见,
+    // 这里取"能看见但不夸张"的量级), 边缘保留较高比例 → 叶缘是一条圆边而不是刀口
+    thickness: opts.thickness ?? size * 0.012,
+    edgeThickness: opts.edgeThickness ?? 0.5,
+    serration: opts.serration ?? 0,
+    serrationFreq: opts.serrationFreq ?? 11,
     micro: 0.35,
   }
   return buildPetalGeometry(leaf, seg, {}, {
@@ -398,6 +558,7 @@ export function buildLeafGeometry(size, opts = {}) {
     throatColor: opts.baseColor,
   }, { rand: 0.3, layerT: 0, petalT: 0 })
 }
+
 
 
 

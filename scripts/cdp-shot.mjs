@@ -8,7 +8,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const [, , url, out, waitMsArg = '30000', wArg = '1040', hArg = '820', portArg = '9333'] = process.argv
+const [, , url, out, waitMsArg = '30000', wArg = '1040', hArg = '820', portArg = '9333', evalArg = '', evalWaitArg = '1500'] = process.argv
+const evalWait = Number(evalWaitArg)
 const waitMs = Number(waitMsArg)
 const W = Number(wArg)
 const H = Number(hArg)
@@ -118,6 +119,14 @@ try {
 
   await send(ws, 'Page.navigate', { url }, sessionId)
   await sleep(waitMs)
+
+  // 可选的"截图前驱动": 用来把动画时间线推到某一刻 (例如掉瓣掉到一半) 再抓图
+  if (evalArg) {
+    const r = await send(ws, 'Runtime.evaluate', { expression: evalArg, returnByValue: true, awaitPromise: true }, sessionId)
+    if (r.exceptionDetails) console.log('[eval] ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text))
+    else if (r.result && r.result.value !== undefined) console.log('[eval] ' + JSON.stringify(r.result.value))
+    await sleep(evalWait)
+  }
 
   const shot = await send(ws, 'Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, sessionId)
   fs.writeFileSync(out, Buffer.from(shot.data, 'base64'))

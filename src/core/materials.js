@@ -140,6 +140,11 @@ uniform float uShadowOffset;
 attribute vec3 aPetal;
 attribute float aAO;
 attribute float aOpenW;
+// 逐瓣丢弃: 值 = 该瓣在"外层先谢"顺序里的号, 小于 uShedCut 的整片丢掉。
+// 用一个 float 属性 + 一个 uniform 就够, 不需要把网格拆回一片片。
+attribute float aPetalId;
+uniform float uShedCut;
+varying float vShedRank;
 
 ${WIND_DECL}
 ${WIND_FN}
@@ -149,6 +154,7 @@ void main() {
   vColorW = color;
   vPetal = aPetal;
   vAO = aAO;
+  vShedRank = aPetalId;
 
   // 开合: 绕"每片花瓣自己的切向铰链"在 (径向, 竖直) 平面里旋转。
   // 铰链取在当前顶点半径的 uOpenHinge 倍处 —— 不用全局锚点, 十种花型的
@@ -223,6 +229,11 @@ uniform float uPetalVar;
 uniform float uTerm;
 uniform float uThickAmt;
 uniform float uDetail;
+// 次表面散射
+uniform float uScatter;
+uniform float uScatterPow;
+uniform float uScatterDepth;
+uniform vec3 uScatterTint;
 
 uniform sampler2D uShadowMap;
 uniform float uShadowOn;
@@ -238,6 +249,8 @@ varying vec3 vPetal;
 varying vec4 vShadowCoord;
 varying float vAO;
 varying vec3 vWorldPos;
+varying float vShedRank;
+uniform float uShedCut;
 
 ${NOISE_GLSL}
 
@@ -322,6 +335,10 @@ vec3 perturbNormal(vec3 N, vec2 uv, out float cellMask) {
 }
 
 void main() {
+  // 掉瓣: 按"外层先谢"的序号整片丢弃。用 discard 而不是改透明, 是因为
+  // 花瓣是半透明的 —— 淡出会让还没掉的花瓣透出后面已掉的残影。
+  // rank 从 1 编号, 0 = 不属于花瓣 (花托/筒身), 永远保留。
+  if (vShedRank >= 1.0 && vShedRank < uShedCut + 1.0) discard;
   vec3 N = normalize(vNormalW);
   if (!gl_FrontFacing) N = -N;
   // 微观法线: 表皮细胞 + 纵向纤维。没有它, 高光就是一条数学完美的光带 —— 这是"程序感"的头号来源
@@ -377,6 +394,25 @@ void main() {
   // 薄片侧面透光: 掠射角上花瓣会"透亮", 是花瓣与纸片最直观的区别
   float thin = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
   col += trans * uKeyColor * thin * uTranslucency * 0.22;
+
+  // ---- 次表面散射 (SSS) ----
+  // 真实花瓣是几层薄壁细胞, 光进去以后在组织里散射几十微米再出来: 所以逆光时整片
+  // 会"含着光"发亮, 而不是像塑料片那样只在一个方向上出一块高光。
+  // 这里用"前向散射 + 厚度"的近似:
+  //   fwd   —— 视线越接近"光源的背面"越强, 也就是最经典的逆光透红
+  //   thick —— 瓣基/瓣肉最厚, 瓣缘与瓣尖最薄, 薄的地方透得多
+  // 不用 pow(0, x) 之类会在 SwiftShader 上炸的形式, 全部是普通 float 表达式。
+  float sssFwd = pow(clamp(dot(V, -L) * 0.5 + 0.5, 0.0, 1.0), uScatterPow);
+  float sssThick = (1.0 - edgeTint * 0.75) * mix(0.35, 1.0, vUv.y);
+  sssThick = clamp(sssThick * (0.35 + uScatterDepth), 0.0, 1.6);
+  // 组织内部多次散射后的颜色: 一部分取瓣色, 一部分取散射色 (通常更红/更饱和)
+  vec3 sssAlb = mix(albedo, uScatterTint, 0.55);
+  // 主光的穿透项: 强、集中, 决定"逆光看花瓣是亮的"
+  col += sssAlb * uKeyColor * sssFwd * sssThick * uScatter * 0.85;
+  // 环境光的穿透项: 弱、无方向, 用来抬背光面的暗部 (没有它, 花心会是一团死黑)
+  col += sssAlb * (uSkyColor * 0.22 + uGroundColor * 0.10) * sssThick * uScatter * 0.55;
+  // 散射也会把边缘"泡"亮一点, 这是薄瓣轮廓发光的原因
+  col += sssAlb * uKeyColor * edgeTint * sssThick * uScatter * 0.12;
 
   // 边缘绒光 (sheen) + 菲涅尔轮廓
   // 半透明时逐瓣的加性高光是会"叠"的: 7 层瓣各加一点绒光/菲涅尔, 叠起来就是一层白雾
@@ -593,11 +629,16 @@ function makeShaderMaterial(shadowDefault, windU) {
       uAlpha: { value: 1.0 },
       uThickAmt: { value: 1.0 },
       uDetail: { value: 1.0 },
+      // 次表面散射
+      uScatter: { value: 0.7 },
+      uScatterPow: { value: 2.4 },
+      uScatterDepth: { value: 0.6 },
+      uScatterTint: { value: new THREE.Color(1.0, 0.25, 0.4) },
       uShadowMap: { value: shadowDefault },
       uShadowMatrix: { value: new THREE.Matrix4() },
       uShadowOn: { value: 0.0 },
       uShadowBias: { value: 0.0016 },
-      uShadowOffset: { value: 0.006 },
+      uShadowOffset: { value: 0.0022 },
       uShadowSoft: { value: 0.0008 },
       uShadowTexel: { value: new THREE.Vector2(1 / 2048, 1 / 2048) },
       uTerm: { value: typeof location !== 'undefined' ? Number(new URLSearchParams(location.search).get('term') || 0) : 0 },
@@ -635,6 +676,8 @@ export function createMaterials(params) {
     // 开合动画: 弧度 (正 = 收拢), 铰链系数
     uOpenAmt: { value: 0 },
     uOpenHinge: { value: 0.34 },
+    // 掉瓣: 已脱落的片数 (按外层先谢的序号), 0 表示一片都没掉
+    uShedCut: { value: 0 },
   }
 
   const petal = makeShaderMaterial(blank, windU)
@@ -671,18 +714,31 @@ export function createMaterials(params) {
     petal.uniforms.uEmissiveMode.value = m.emissiveMode === 'tip' ? 1 : m.emissiveMode === 'base' ? 2 : 0
     petal.uniforms.uDetail.value = m.detail ?? 1.0
     petal.uniforms.uTransColor.value.setStyle(m.tipColor).lerp(new THREE.Color(1, 1, 1), 0.25)
+    // 散射: 花瓣按面板取值; 叶片是厚组织, 只给一点点 (叶背透光)
+    petal.uniforms.uScatter.value = m.scatter ?? 0.7
+    petal.uniforms.uScatterPow.value = Math.max(0.6, m.scatterPower ?? 2.4)
+    petal.uniforms.uScatterDepth.value = m.scatterDepth ?? 0.6
+    petal.uniforms.uScatterTint.value.setStyle(m.scatterColor || '#ff3f68')
 
     // 半透明: 只有花瓣走 alpha 混合 (叶片/萼片是厚组织, 让它透明只会露馅)。
     // 关键在 depthWrite —— 透明时必须关掉, 否则最前面那片花瓣写下深度后,
     // 后面的层全被深度测试挡掉, 看起来就是"只有前排花瓣, 后面全黑"。
     const op = m.opacity ?? 1
     petal.uniforms.uAlpha.value = op
-    const wantTransparent = op < 0.995
+    // 接近不透明时直接走不透明管线: 0.92 这种"轻微半透明"用 alpha 混合换来的
+    // 只是背景从花瓣里漏出来的发白斑块 (先画的花瓣背后还没画东西), 得不偿失。
+    // 真想要玻璃质感时把不透明度拖到 0.85 以下, 才切到混合模式。
+    const wantTransparent = op < 0.86
     if (petal.transparent !== wantTransparent) {
       petal.transparent = wantTransparent
-      petal.depthWrite = !wantTransparent
       petal.needsUpdate = true
     }
+    // 深度写入必须一直开着。早期为了 alpha 混合把 depthWrite 关掉, 结果只有在
+    // 正面机位才对: 一转视角, 内层花瓣没有被外层挡住, 前后互相"透"出来 ——
+    // 用户看到的就是"模型穿透"。花瓣不透明度 0.9 以上时混合误差极小,
+    // 用 depthWrite + 分层 renderOrder 换来的是任何角度都闭合的遮挡关系。
+    petal.depthWrite = true
+    petal.depthTest = true
 
     leaf.uniforms.uVeinCount.value = 5
     leaf.uniforms.uVeinStrength.value = Math.min(0.55, m.veinStrength + 0.12)
@@ -692,6 +748,10 @@ export function createMaterials(params) {
     leaf.uniforms.uEmissive.value = 0
     leaf.uniforms.uDetail.value = (m.detail ?? 1.0) * 0.65
     leaf.uniforms.uTransColor.value.setStyle(m.leafTipColor)
+    leaf.uniforms.uScatter.value = (m.scatter ?? 0.7) * 0.55
+    leaf.uniforms.uScatterPow.value = Math.max(0.6, (m.scatterPower ?? 2.4) * 0.8)
+    leaf.uniforms.uScatterDepth.value = (m.scatterDepth ?? 0.6) * 0.7
+    leaf.uniforms.uScatterTint.value.setStyle(m.leafTipColor)
 
     filament.color.copy(stamenWhite)
     anther.color.setStyle(m.centerColor)
@@ -732,6 +792,10 @@ export function createMaterials(params) {
     /** 花瓣开合: amt 是弧度, 正 = 收拢成花苞 */
     setOpen(amt) {
       windU.uOpenAmt.value = amt
+    },
+    /** 掉瓣进度: cut = 已经脱落的花瓣片数 (按外层先谢的顺序), <0 关闭 */
+    setShedCut(cut) {
+      windU.uShedCut.value = Math.max(0, cut)
     },
     /** 把求解器解出的状态写进 uniform: 位移来自积分, 不来自时钟 */
     applyWind(s) {

@@ -23,6 +23,19 @@
       hint="1 = 关闭 alpha 混合 (完全不透明); 越低越能透出后面的层与花心。花瓣按层分 mesh 绘制, 由内向外叠色, 所以不会出现乱序混色的糊块" />
   </Section>
 
+  <div data-live="1">
+    <Section title="次表面散射" hint="Subsurface Scattering">
+      <SliderRow label="散射强度" v-model="m.scatter" :min="0" :max="2" :step="0.01"
+        hint="光进入花瓣组织里散射一段再出来: 逆光时整片含光发亮、背光面不死黑。0 = 退回纯表面着色 (塑料片)" />
+      <SliderRow label="前向聚集度" v-model="m.scatterPower" :min="0.6" :max="6" :step="0.05"
+        hint="越大越只在'视线朝光源背面'时透亮, 越小越是整体泛光" />
+      <SliderRow label="有效厚度" v-model="m.scatterDepth" :min="0" :max="1.4" :step="0.01"
+        hint="越大光透得越远、颜色越糊; 真实花瓣约 0.2~0.4mm, 太大会像果冻" />
+      <ColorRow label="散射色" v-model="m.scatterColor"
+        hint="光在组织内被吸收后剩下的颜色, 通常比瓣色更红/更饱和 (白瓣会透出粉)" />
+    </Section>
+  </div>
+
   <Section title="花心 / 茎叶配色" hint="Other Colors">
     <ColorRow label="花心颜色" v-model="m.centerColor" hint="花药 / 花盘 / 柱头的颜色" />
     <ColorRow label="花茎颜色" v-model="m.stemColor" hint="花茎与花梗的基础色" />
